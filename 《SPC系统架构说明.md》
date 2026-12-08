@@ -1,0 +1,367 @@
+# 《SPC系统架构说明》
+
+> 本文档依据当前 `SPCStandard` 项目代码生成，用于软件维护人员、客户IT和部署人员理解系统组成、数据流、后台任务和数据库关系。
+
+## 1. 项目结构
+
+解决方案中与 SPC Web 系统直接相关的项目为：
+
+```plaintext
+SPCStandard\SPCStandard.csproj
+```
+
+项目类型：
+
+```xml
+<Project Sdk="Microsoft.NET.Sdk.Web">
+<TargetFramework>net10.0</TargetFramework>
+```
+
+主要目录：
+
+| 目录 | 用途 |
+|---|---|
+| `Controllers/Api` | Web API 控制器 |
+| `Data` | DbContext、初始化、备份、迁移 |
+| `Models` | EF实体和枚举 |
+| `Pages` | Razor Pages 页面 |
+| `Services` | 业务服务、认证、日志、后台任务、XML处理 |
+| `wwwroot` | 静态文件、Bootstrap、JS、CSV模板 |
+| `App_Data` | 运行数据目录，存放数据库、日志、DataProtection keys |
+| `Properties/PublishProfiles` | 发布配置 |
+
+## 2. 技术栈
+
+| 层 | 技术 |
+|---|---|
+| Web | ASP.NET Core 10 |
+| UI | Razor Pages + Bootstrap + 原生 JavaScript |
+| API | ASP.NET Core MVC Controller |
+| ORM | Entity Framework Core 10 |
+| 数据库 | SQLite |
+| 用户认证 | ASP.NET Core Identity Cookie |
+| API认证 | 自定义 API Key Scheme，Header：`X-SPC-API-KEY` |
+| 后台任务 | `BackgroundService` |
+| 日志 | 自定义 `FileLoggerProvider` |
+| 文件解析 | CsvHelper、ClosedXML、System.Xml.Linq |
+| Windows服务 | `Microsoft.Extensions.Hosting.WindowsServices` |
+
+## 3. 软件架构图
+
+```mermaid
+flowchart TD
+	subgraph UI[Web UI - Razor Pages]
+		Index[机台SPC看板]
+		Assets[基础资料与标准件]
+		Rules[标准件规则]
+		Upload[上传SPC测试]
+		History[测试历史]
+		Chart[SPC数据看板]
+		XmlPage[XML共享目录采集]
+		Users[用户管理]
+		Audit[审计记录]
+	end
+
+	subgraph API[Web API]
+		MachinesApi[/api/machines]
+		TestsApi[/api/spc/tests]
+		UploadApi[/api/spc/tests/upload]
+		SystemApi[/api/system/version]
+	end
+
+	subgraph Services[Services]
+		AssetService[AssetService]
+		RuleService[RuleService]
+		FileImport[FileImportService]
+		XmlImport[XmlImportService]
+		XmlCollect[XmlCollectionService]
+		SpcTest[SpcTestService]
+		Eval[SpcEvaluationService]
+		MachineState[MachineSpcService]
+		AuditSvc[AuditService]
+	end
+
+	UI --> Services
+	API --> Services
+	Services --> Db[(SQLite / EF Core)]
+	Services --> Log[FileLoggerProvider]
+
+	WorkerXml[XmlCollectionWorker] --> XmlCollect
+	WorkerExp[ExpirationWorker] --> MachineState
+```
+
+## 4. 启动架构
+
+`Program.cs` 启动流程：
+
+```mermaid
+flowchart TD
+	A[CreateBuilder] --> B[识别维护命令]
+	B --> C{是否Windows Service?}
+	C -- 是 --> D[UseWindowsService 服务名 SPC Standard]
+	C -- 否 --> E[普通进程]
+	D --> F[创建App_Data]
+	E --> F
+	F --> G[读取 Hosting:Urls]
+	G --> H[配置文件日志]
+	H --> I[DataProtection keys -> App_Data/keys]
+	I --> J[配置SQLite DbContext]
+	J --> K[配置Identity和ApiKey]
+	K --> L[注册Razor Pages/Controllers/Services]
+	L --> M[注册ExpirationWorker和XmlCollectionWorker]
+	M --> N[Build]
+	N --> O{维护命令?}
+	O -- backup/migrate/initialize/reset --> P[执行命令后退出]
+	O -- 否 --> Q[准备空数据库/确保角色]
+	Q --> R[中间件管道]
+	R --> S[Run]
+```
+
+## 5. 认证与授权
+
+### 5.1 Cookie登录
+
+- 登录路径：`/Account/Login`。
+- 拒绝访问路径：`/Account/Denied`。
+- Cookie：HttpOnly、SameSite Strict、SecurePolicy SameAsRequest。
+- API 未认证时返回 401，非 API 重定向到登录页。
+
+### 5.2 API Key认证
+
+类：`ApiKeyAuthenticationHandler`。
+
+| 项 | 值 |
+|---|---|
+| Scheme | `ApiKey` |
+| Header | `X-SPC-API-KEY` |
+| 配置项 | `Api:Key` |
+| Claims NameIdentifier | `API_KEY` |
+| Claims Name | `API Key Client` |
+
+### 5.3 角色
+
+角色：`Root`、`Engineer`、`Operator`。
+
+- `Root`：用户管理 + 工程师权限。
+- `Engineer`：基础资料、规则、XML采集、审计。
+- `Operator`：看板、上传、历史、图表、改密码。
+
+## 6. 页面清单
+
+| 路径 | 页面标题 | 主要用途 | 权限 |
+|---|---|---|---|
+| `/` | 机台SPC看板 | 当前机台SPC状态 | 登录用户 |
+| `/SpcChart` | SPC数据看板 | 历史实测曲线 | 登录用户 |
+| `/Assets` | 基础资料与标准件 | 机台、载台、标准件、项目维护 | Root/Engineer |
+| `/Rules` | 标准件规则 | 标准件温度项目上下限规则 | Root/Engineer |
+| `/Upload` | 上传SPC测试 | CSV/XLSX人工上传 | 登录用户 |
+| `/History` | 测试历史 / 标准件履历 | 历史查询 | 登录用户 |
+| `/Test?id=` | 测试结果详情 | 单次测试详情 | 登录用户 |
+| `/XmlCollection` | XML共享目录采集 | UNC路径配置和采集记录 | Root/Engineer |
+| `/Audit` | 审计记录 | 操作审计 | Root/Engineer |
+| `/Users` | 用户管理 | 账号角色维护 | Root |
+| `/Account/Login` | 登录 | 登录/退出 | 匿名 |
+| `/Account/Password` | 修改密码 | 修改本人密码 | 登录用户 |
+| `/Setup` | 首次运行设置 | 创建首个Root和有效期 | 未初始化且本机访问 |
+
+## 7. API清单
+
+| 方法 | 路径 | 认证 | 用途 |
+|---|---|---|---|
+| GET | `/api/system/version` | 匿名 | 版本、环境、ContentRoot、时间 |
+| GET | `/api/machines/spc-status` | Cookie或API Key | 全部机台状态 |
+| GET | `/api/machines/{machineId:int}/spc-status` | Cookie或API Key | 按ID查询机台状态 |
+| GET | `/api/machines/by-name/spc-status?name=` | Cookie或API Key | 按名称查询机台状态 |
+| POST | `/api/spc/tests` | Cookie | 提交JSON测试，最大1MB |
+| GET | `/api/spc/tests` | Cookie | 查询测试历史 |
+| GET | `/api/spc/tests/{id:long}` | Cookie | 查询测试详情 |
+| GET | `/api/spc/tests/{id:long}/raw` | Cookie | 下载原始上传数据 |
+| POST | `/api/spc/tests/upload` | Cookie | 上传CSV/XLSX文件，最大5MB请求 |
+
+> 注：`MapControllers().RequireAuthorization()` 对控制器默认要求授权；`SystemController` 显式 `AllowAnonymous`。`MachinesController` 显式允许 Identity Cookie 或 ApiKey。
+
+## 8. 数据库关系图
+
+```mermaid
+erDiagram
+	Customer ||--o{ Site : has
+	Site ||--o{ Machine : has
+	Machine ||--o{ MachineTestNest : has
+	MachineTestNest ||--o{ TestNestTemperature : has
+	Machine ||--o{ MachineTemperature : has
+	StandardPartBatch ||--o{ StandardPart : has
+	StandardPart ||--o{ StandardPartRuleItem : has
+	SpcTestItem ||--o{ StandardPartRuleItem : used_by
+	Machine ||--o{ SpcTest : has
+	SpcTest ||--o{ SpcStandardPartTest : has
+	StandardPart ||--o{ SpcStandardPartTest : tested_as
+	MachineTestNest ||--o{ SpcStandardPartTest : nest
+	SpcStandardPartTest ||--o{ SpcTestResult : has
+	Machine ||--|| MachineSpcStatus : current
+	Machine ||--o{ MachineTemperatureStatus : current_temperature
+	SpcTest ||--|| TestUploadArtifact : raw
+	SpcTest ||--o{ XmlCollectionRecord : may_reference
+	StandardPart ||--o{ StandardPartReplacement : old_or_new
+```
+
+## 9. 数据表用途
+
+| 实体 | 用途 |
+|---|---|
+| Customer/Site | 默认会创建“本地客户”“本地现场”承载机台 |
+| Machine | 机台，包含名称、产线、启用状态 |
+| MachineTestNest | 机台测试载台，默认 LeftA/LeftB/RightA/RightB |
+| TestNestTemperature | 每个载台的温度和启用状态 |
+| StandardPartBatch | 标准件批次 |
+| StandardPart | 标准件，含状态 Active/Damaged/Retired/Lost/Expired |
+| SpcTestItem | 测试项目和单位 |
+| StandardPartRuleItem | 标准件在某温度下的项目 Target/Lower/Upper |
+| SpcSettings | 全局有效期，单行约束 Id=1 |
+| SpcTest | 测试主记录 |
+| SpcStandardPartTest | 单颗标准件测试结果 |
+| SpcTestResult | 单个项目的实测值和判定 |
+| MachineSpcStatus | 机台当前SPC状态 |
+| MachineTemperatureStatus | 某机台载台/温度当前状态 |
+| TestUploadArtifact | 原始上传内容 |
+| AuditLog | 审计日志 |
+| XmlCollectionSettings | XML采集设置，单行约束 Id=1 |
+| XmlCollectionRecord | XML采集记录，ContentHash唯一 |
+| AspNet* | Identity用户、角色、声明等 |
+
+## 10. SPC计算核心规则
+
+代码依据：`SpcEvaluationService`、`SpcTestService`、`TemperatureRules`。
+
+### 10.1 项目判定
+
+```plaintext
+Actual 有值 且 Lower <= Actual <= Upper => Pass
+否则 => Fail
+```
+
+缺失必测值会产生 `Fail`，说明为“缺失必测值”。
+
+### 10.2 标准件判定
+
+该标准件下所有规则项目均 Pass，则该标准件 Pass；否则 Fail。
+
+### 10.3 同载台同温度判定
+
+同一载台、同一温度下，任意一颗标准件 Pass，则该载台/温度结果 Pass；否则 Fail。
+
+### 10.4 机台判定
+
+- 所有启用载台的启用温度均 Pass，且未过期，则机台 Pass。
+- 任一启用组合最新状态 Fail，则机台 Fail。
+- 没有启用组合，则 Exempt。
+- 缺少组合数据则 NotTested。
+- Pass 超过有效期则 Expired。
+
+## 11. XML采集架构
+
+```mermaid
+sequenceDiagram
+	participant Tester as 测试机
+	participant Share as UNC共享目录
+	participant Worker as XmlCollectionWorker
+	participant Service as XmlCollectionService
+	participant Parser as XmlImportService
+	participant Test as SpcTestService
+	participant DB as SQLite
+
+	Tester->>Share: 写入XML
+	Worker->>Share: 每10秒扫描*.xml
+	Worker->>Worker: 判断连续两轮稳定
+	Worker->>Service: ProcessAsync
+	Service->>Share: 独占读取并计算SHA256
+	Service->>DB: 检查ContentHash是否处理过
+	Service->>Parser: 解析XML
+	Parser->>DB: 查询标准件和规则
+	Parser->>Test: 返回TestInput
+	Test->>DB: 保存测试/明细/原始数据/状态
+	Service->>DB: 保存XmlCollectionRecord
+	Service->>Share: 移动到Success或Failed
+```
+
+## 12. 后台任务
+
+### 12.1 ExpirationWorker
+
+- 启动时检查数据库是否存在待迁移；如有待迁移，抛出错误并提示先执行 `--migrate / --initialize`。
+- 初始化 `WriteCoordinator` 序列。
+- 每30秒执行一次到期同步。
+- 将已过期的 Pass 机台状态改为 `Expired`。
+- 写入审计动作 `Expire`。
+
+### 12.2 XmlCollectionWorker
+
+- 每10秒扫描一次。
+- 如果未配置或未启用，清空观察缓存并退出。
+- 只扫描顶层 `*.xml`。
+- 连续两轮文件长度和修改时间一致才处理。
+- 单文件异常只记录警告，下一轮继续。
+- 每轮更新 `LastScanAt`、`LastError`、`LastObservedFileCount`。
+
+## 13. 日志架构
+
+`FileLoggerProvider` 将 `Information` 及以上日志写入文件：
+
+```plaintext
+{Logging:File:Directory}\spc-yyyyMMdd.log
+```
+
+默认目录：
+
+```plaintext
+App_Data\logs
+```
+
+格式：
+
+```plaintext
+yyyy-MM-dd HH:mm:ss.fff zzz [Level] Category: Message
+Exception...
+```
+
+## 14. 部署拓扑
+
+```mermaid
+flowchart TD
+	subgraph CustomerNetwork[客户内网]
+		Browser[浏览器用户]
+		Tester1[Tester 1]
+		Tester2[Tester 2]
+		Share[UNC共享目录]
+		SPC[SPC服务器]
+	end
+	Tester1 --> Share
+	Tester2 --> Share
+	SPC --> Share
+	Browser --> SPC
+	SPC --> Web[SPCStandard ASP.NET Core]
+	Web --> DB[(App_Data/spc.db)]
+	Web --> Keys[App_Data/keys]
+	Web --> Logs[App_Data/logs]
+```
+
+## 15. 维护命令
+
+| 命令 | 用途 |
+|---|---|
+| `--migrate` | 应用数据库迁移，确保角色 |
+| `--initialize` | 应用迁移并按 Bootstrap 配置创建首个Root和有效期 |
+| `--backup` | 使用 SQLite Backup API 备份数据库 |
+| `--reset-root-password <userName> <newPassword>` | 重置指定 Root 用户密码 |
+
+## 16. 已确认不存在或未实现的功能
+
+以下功能未在当前代码中发现，不能写入客户说明为已支持：
+
+- CPK / PPK / Mean / Sigma 统计计算。
+- Xbar Chart、R Chart、Histogram。
+- 独立报警模块、报警级别、报警确认或邮件/短信推送。
+- 历史数据导出 Excel/CSV。
+- `appsettings.Production.json`。
+- 专用 IIS `web.config`。
+- 自动清理历史数据策略。
+- 多客户账号数据隔离。

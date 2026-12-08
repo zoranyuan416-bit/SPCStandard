@@ -1,0 +1,18 @@
+@page
+@model SPCStandard.Pages.SetupModel
+@{ ViewData["Title"] = UiText.Text("首次运行设置", "First-run Setup"); }
+<p>@UiText.Text("请创建首个管理员账号并设置全局 SPC PASS 有效期。系统没有默认账号；完成后将关闭此初始化入口。", "Create the first administrator and set global SPC PASS validity. There is no default account. Setup closes after completion.")</p>
+<p class="text-muted">@UiText.Text("仅允许在服务器本机通过 localhost 或回环地址设置。密码至少12位，包含大写字母、小写字母、数字和符号。", "Run setup on the server through localhost or a loopback address. Passwords must contain at least 12 characters, including uppercase, lowercase, a digit, and a symbol.")</p>
+<form method="post" class="card p-4">
+	<div asp-validation-summary="All" class="text-danger" role="alert"></div>
+	<label asp-for="UserName">@UiText.Text("管理员用户名", "Administrator Username")</label>
+	<input class="form-control mb-3" asp-for="UserName" autocomplete="username" maxlength="256" />
+	<label asp-for="Password">@UiText.Text("管理员密码", "Administrator Password")</label>
+	<input class="form-control mb-3" asp-for="Password" autocomplete="new-password" />
+	<label asp-for="ConfirmPassword">@UiText.Text("确认密码", "Confirm Password")</label>
+	<input class="form-control mb-3" asp-for="ConfirmPassword" autocomplete="new-password" />
+	<label asp-for="ValidityMinutes">@UiText.Text("全局 SPC PASS 有效期（分钟）", "Global SPC PASS Validity (minutes)")</label>
+	<input class="form-control mb-3" asp-for="ValidityMinutes" min="1" max="525600" aria-describedby="validity-help" />
+	<p id="validity-help" class="text-muted">@UiText.Text("范围为1到525600分钟，从服务器接收完整测试上传时计算。初始化后可由有权限的人员在规则页面调整。", "Enter 1 to 525,600 minutes. Authorized users can change machine validity in Rules after setup.")</p>
+	<button class="btn btn-primary" type="submit">@UiText.Text("创建管理员并完成初始化", "Create Administrator and Complete Setup")</button>
+</form>

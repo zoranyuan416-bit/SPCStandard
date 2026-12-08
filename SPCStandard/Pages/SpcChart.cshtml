@@ -1,0 +1,106 @@
+@page
+@model SpcChartModel
+@{ ViewData["Title"] = UiText.Text("SPC数据看板", "SPC Trends"); var fromValue = Model.From?.LocalDateTime.ToString("yyyy-MM-ddTHH:mm"); var toValue = Model.To?.LocalDateTime.ToString("yyyy-MM-ddTHH:mm"); }
+<p>@UiText.Text("按机台、载台、温度、监控项目和时间段查看历史实测曲线。时间优先使用设备测试完成时间，缺失时使用服务器接收时间；期间更换标准件/SN 时，曲线仍会按时间连续显示，并在点位提示和明细中标出对应 SN。", "View historical measurements by machine, nest, temperature, item, and time range. The trend uses the device completion time when available and the server receipt time otherwise. Replacing a standard part does not interrupt the trend; tooltips and details identify the serial number.")</p>
+<form method="get" class="card p-3">
+	<div class="form-grid">
+		<div><label>@UiText.Text("机台名称", "Machine Name")</label><select asp-for="Machine" class="form-select" id="chart-machine"><option value="">@UiText.Text("请选择机台", "Select a machine")</option>@foreach (var x in Model.Machines) { <option value="@x">@x</option> }</select></div>
+		<div><label>@UiText.Text("载台", "Nest")</label><select asp-for="TestNest" class="form-select" id="chart-nest"><option value="">@UiText.Text("请选择载台", "Select a nest")</option>@foreach (var x in Model.TestNests) { <option value="@x">@x</option> }</select></div>
+		<div><label>@UiText.Text("温度 ℃", "Temperature (°C)")</label><select asp-for="Temperature" class="form-select" id="chart-temperature"><option value="">@UiText.Text("请选择温度", "Select a temperature")</option>@foreach (var x in Model.Temperatures) { <option value="@x">@x</option> }</select></div>
+		<div><label>@UiText.Text("监控项目", "Monitored Item")</label><select asp-for="Item" class="form-select" id="chart-item"><option value="">@UiText.Text("请选择监控项目", "Select a monitored item")</option>@foreach (var x in Model.Items) { <option value="@x">@x</option> }</select></div>
+		<div><label>@UiText.Text("开始时间", "Start Time")</label><input name="From" type="datetime-local" value="@fromValue" class="form-control" /></div>
+		<div><label>@UiText.Text("结束时间", "End Time")</label><input name="To" type="datetime-local" value="@toValue" class="form-control" /></div>
+	</div>
+	<button class="btn btn-primary">@UiText.Text("查询曲线", "Show Trend")</button>
+</form>
+@if (string.IsNullOrWhiteSpace(Model.Machine) || string.IsNullOrWhiteSpace(Model.Item))
+{
+	<p>@UiText.Text("请输入机台名称和监控项目后查询。载台、温度可用于缩小范围。", "Select a machine and monitored item. Optionally filter by nest and temperature.")</p>
+}
+else
+{
+	<p>@UiText.Text($"匹配 {Model.Total} 条，当前最多绘制前 {Model.Points.Count} 条。时间按浏览器本地时区显示。", $"{Model.Total} matches, showing the first {Model.Points.Count}. Times on the chart use your browser's time zone.")</p>
+	if (Model.Points.Count == 0)
+	{
+		<div class="alert alert-warning">@UiText.Text("没有找到符合条件的实测数据。", "No measurements match the selected filters.")</div>
+	}
+	else
+	{
+		<div class="card p-3 spc-chart-card">
+			<div id="spc-chart" class="spc-chart"></div>
+			<script type="application/json" id="spc-chart-data">@Html.Raw(Model.ChartJson)</script>
+			<p class="text-muted">@UiText.Text("蓝色：实测值；红色：上限；橙色：下限；虚线：目标值（如有）。所有项目的Y轴都按当前曲线最新有效上下限扩展1.5倍显示；超限点会用红色大点凸显。鼠标移到点上可查看 SN、载台、温度和测试时间。", "Blue: actual value. Red: upper limit. Orange: lower limit. Dashed: target, if available. The Y axis spans 1.5 times the latest valid limit range. Out-of-limit points are highlighted in red. Hover over a point for the serial number, nest, temperature, and test time.")</p>
+		</div>
+		<table class="table table-sm">
+			<thead><tr><th>@UiText.Text("曲线时间UTC", "Trend Time (UTC)")</th><th>@UiText.Text("SN/标准件", "SN / Standard Part")</th><th>@UiText.Text("载台", "Nest")</th><th>@UiText.Text("温度", "Temperature")</th><th>@UiText.Text("项目", "Item")</th><th>@UiText.Text("实测", "Actual")</th><th>@UiText.Text("下限", "Lower Limit")</th><th>@UiText.Text("上限", "Upper Limit")</th><th>@UiText.Text("结果", "Result")</th><th>@UiText.Text("详情", "Details")</th></tr></thead>
+			<tbody>@foreach (var p in Model.Points.OrderByDescending(x => x.CurveTime)) { <tr><td>@p.CurveTime.ToString("u")</td><td>@(string.IsNullOrWhiteSpace(p.SerialNumber) ? p.PartName : p.SerialNumber)</td><td>@p.TestNest</td><td>@p.Temperature ℃</td><td>@p.ItemName</td><td>@p.Actual @p.Unit</td><td>@p.Lower</td><td>@p.Upper</td><td class="status-@p.Result">@p.Result</td><td><a asp-page="/Test" asp-route-id="@p.TestId">@UiText.Text("详情", "Details")</a></td></tr> }</tbody>
+		</table>
+	}
+}
+@section Scripts {
+<script type="application/json" id="spc-chart-options">@Html.Raw(Model.ChartOptionsJson)</script>
+<script type="application/json" id="spc-chart-selected">@Html.Raw(Model.SelectedJson)</script>
+<script>
+(() => {
+	const optionData = JSON.parse(document.getElementById('spc-chart-options')?.textContent || '[]');
+	const selected = JSON.parse(document.getElementById('spc-chart-selected')?.textContent || '{}');
+	const machineSelect = document.getElementById('chart-machine'), nestSelect = document.getElementById('chart-nest'), temperatureSelect = document.getElementById('chart-temperature'), itemSelect = document.getElementById('chart-item');
+	const nestPlaceholder = nestSelect.options[0].text, temperaturePlaceholder = temperatureSelect.options[0].text, itemPlaceholder = itemSelect.options[0].text;
+	const english = document.documentElement.lang === 'en-US';
+	const fill = (select, values, placeholder, value = '') => { select.replaceChildren(new Option(placeholder, '')); values.forEach(v => select.add(new Option(v, v))); if (value && values.map(String).includes(String(value))) select.value = value; };
+	const currentMachine = () => optionData.find(x => x.name === machineSelect.value);
+	const currentNest = () => currentMachine()?.nests.find(x => x.name === nestSelect.value);
+	const refreshNests = keep => { const values = (currentMachine()?.nests || []).map(x => x.name); fill(nestSelect, values, nestPlaceholder, keep ? nestSelect.value : selected.nest); refreshTemperatures(keep); };
+	const refreshTemperatures = keep => { const nests = nestSelect.value ? [currentNest()].filter(Boolean) : (currentMachine()?.nests || []); const values = [...new Set(nests.flatMap(n => n.temperatures.map(t => String(t.value))))]; fill(temperatureSelect, values, temperaturePlaceholder, keep ? temperatureSelect.value : selected.temperature); refreshItems(keep); };
+	const refreshItems = keep => { const temps = (nestSelect.value ? [currentNest()].filter(Boolean) : (currentMachine()?.nests || [])).flatMap(n => n.temperatures).filter(t => !temperatureSelect.value || String(t.value) === temperatureSelect.value); const values = [...new Set(temps.flatMap(t => t.items))].sort(); fill(itemSelect, values, itemPlaceholder, keep ? itemSelect.value : selected.item); };
+	machineSelect?.addEventListener('change', () => refreshNests(false));
+	nestSelect?.addEventListener('change', () => refreshTemperatures(false));
+	temperatureSelect?.addEventListener('change', () => refreshItems(false));
+	if (machineSelect) refreshNests(false);
+
+	const host = document.getElementById('spc-chart');
+	if (!host) return;
+	const data = document.getElementById('spc-chart-data');
+	const points = JSON.parse(data?.textContent || '[]');
+	if (!points.length) return;
+	const width = Math.max(900, host.clientWidth || 900), height = 420;
+	const pad = { left: 70, right: 30, top: 25, bottom: 70 };
+	const toNumber = v => v === null || v === undefined ? NaN : Number(v);
+	const validLimit = [...points].reverse().find(p => Number.isFinite(toNumber(p.lower)) && Number.isFinite(toNumber(p.upper)) && toNumber(p.lower) !== toNumber(p.upper));
+	let min = validLimit ? Math.min(toNumber(validLimit.lower), toNumber(validLimit.upper)) : NaN;
+	let max = validLimit ? Math.max(toNumber(validLimit.lower), toNumber(validLimit.upper)) : NaN;
+	if (!Number.isFinite(min) || !Number.isFinite(max)) {
+		const values = points.map(p => toNumber(p.actual)).filter(Number.isFinite);
+		min = Math.min(...values); max = Math.max(...values);
+	}
+	if (min === max) { min -= 1; max += 1; }
+	const center = (min + max) / 2;
+	const halfRange = (max - min) * 0.75;
+	min = center - halfRange;
+	max = center + halfRange;
+	const x = i => pad.left + (points.length === 1 ? 0.5 : i / (points.length - 1)) * (width - pad.left - pad.right);
+	const y = v => {
+		const scaled = pad.top + (max - Number(v)) / (max - min) * (height - pad.top - pad.bottom);
+		return Math.min(height - pad.bottom, Math.max(pad.top, scaled));
+	};
+	const line = key => points.map((p, i) => ({ p, i })).filter(row => row.p[key] !== null && row.p[key] !== undefined).map(row => `${x(row.i)},${y(row.p[key])}`).join(' ');
+	const outOfLimit = p => Number(p.actual) < Number(p.lower) || Number(p.actual) > Number(p.upper);
+	const esc = v => String(v ?? '').replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+	const hasTarget = points.some(p => p.target !== null && p.target !== undefined);
+	const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+	svg.setAttribute('viewBox', `0 0 ${width} ${height}`); svg.setAttribute('role', 'img'); svg.classList.add('spc-svg');
+	svg.innerHTML = `
+		<line x1="${pad.left}" y1="${pad.top}" x2="${pad.left}" y2="${height-pad.bottom}" class="axis" />
+		<line x1="${pad.left}" y1="${height-pad.bottom}" x2="${width-pad.right}" y2="${height-pad.bottom}" class="axis" />
+		${[0, .25, .5, .75, 1].map(r => `<g><line x1="${pad.left}" y1="${pad.top + r * (height-pad.top-pad.bottom)}" x2="${width-pad.right}" y2="${pad.top + r * (height-pad.top-pad.bottom)}" class="grid" /><text x="10" y="${pad.top + r * (height-pad.top-pad.bottom) + 4}" class="tick">${(max - r * (max-min)).toFixed(3)}</text></g>`).join('')}
+		<polyline points="${line('upper')}" class="limit upper" />
+		<polyline points="${line('lower')}" class="limit lower" />
+		${hasTarget ? `<polyline points="${line('target')}" class="limit target" />` : ''}
+		<polyline points="${line('actual')}" class="actual-line" />
+		${points.map((p, i) => `<a href="/Test?id=${p.testId}"><circle cx="${x(i)}" cy="${y(p.actual)}" r="${outOfLimit(p) ? 6 : 4}" class="point ${outOfLimit(p) ? 'out-of-limit' : (p.result === 'Pass' ? 'pass' : 'fail')}"><title>${esc(p.time)}\nSN: ${esc(p.sn)}\n${english ? 'Nest / Temperature' : '载台/温度'}: ${esc(p.nest)} / ${esc(p.temperature)}℃\n${esc(p.item)}: ${esc(p.actual)} ${esc(p.unit)}\nMin: ${esc(p.lower)}  Max: ${esc(p.upper)}\n${english ? 'Result' : '结果'}: ${esc(p.result)}${outOfLimit(p) ? (english ? '\nStatus: Outside limits' : '\n状态: 超出上下限') : ''}</title></circle></a>`).join('')}
+		${points.map((p, i) => i === 0 || i === points.length - 1 || i % Math.ceil(points.length / 8) === 0 ? `<text x="${x(i)}" y="${height-35}" class="tick" transform="rotate(25 ${x(i)} ${height-35})">${p.time.slice(5,16)}</text>` : '').join('')}
+	`;
+	host.replaceChildren(svg);
+})();
+</script>
+}

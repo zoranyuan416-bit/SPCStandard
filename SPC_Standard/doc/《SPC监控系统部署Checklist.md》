@@ -1,0 +1,221 @@
+# 《SPC监控系统部署Checklist》
+
+> 本清单依据当前 `SPCStandard` 项目代码生成。无法由代码确认的现场项以【待确认】标记。
+
+## 1. 服务器
+
+- [ ] Windows 服务器已准备完成，版本【待确认】。
+- [ ] 服务器时间和时区已确认，XML `endDateTime` 无时区时会按服务器本地时区解释。
+- [ ] 已安装 .NET 10 Runtime；如 IIS 部署已安装 .NET 10 Hosting Bundle。
+- [ ] 已执行 `dotnet --info` 验证 .NET 10 可用。
+- [ ] 已准备发布目录；发布配置示例为 `C:\SPCStandard\`。
+- [ ] 发布目录账号权限已确认，可创建/写入 `App_Data`。
+- [ ] 防火墙已开放 Web 端口。当前配置示例端口为 `5218`。
+- [ ] 端口未被其他进程占用。
+- [ ] 若使用 Windows Service，服务名称为 `SPC Standard`。
+
+## 2. 发布文件
+
+- [ ] 已执行发布命令：
+
+```powershell
+dotnet publish .\SPCStandard\SPCStandard.csproj -c Release -r win-x64 --self-contained false -o C:\SPCStandard\
+```
+
+- [ ] 发布目录包含 `SPCStandard.exe` 或 `SPCStandard.dll`。
+- [ ] 发布目录包含 `appsettings.json`。
+- [ ] 发布目录包含 `wwwroot` 静态文件。
+- [ ] 发布目录包含 Razor Pages/运行所需文件。
+- [ ] 已备份旧版本程序【升级场景】。
+
+## 3. 配置文件
+
+- [ ] 已检查 `appsettings.json`。
+- [ ] `Hosting:Urls` 已配置为现场需要监听的地址。
+- [ ] `Api:Key` 已从默认值 `SPCStandard-Test-Key-ChangeMe` 修改为现场密钥。
+- [ ] `Logging:File:Directory` 已确认；默认 `App_Data\logs`。
+- [ ] 如需自定义数据库路径，已配置 `ConnectionStrings:Spc`。
+- [ ] 如需命令行初始化，已准备 `Bootstrap:UserName`、`Bootstrap:Password`、`Bootstrap:ValidityMinutes`。
+- [ ] 如需命令行备份，已配置 `Maintenance:BackupPath`。
+- [ ] 修改配置后已重启服务。
+
+## 4. 数据库
+
+- [ ] 首次启动后已创建 `App_Data`。
+- [ ] 已生成或恢复 `App_Data\spc.db`。
+- [ ] 如从空库启动，程序已自动执行迁移。
+- [ ] 如升级部署，已执行：
+
+```powershell
+.\SPCStandard.exe --migrate
+```
+
+- [ ] SQLite WAL 文件状态已确认：可能存在 `spc.db-wal`、`spc.db-shm`。
+- [ ] 已验证数据库备份命令可执行：
+
+```powershell
+.\SPCStandard.exe --backup
+```
+
+- [ ] 已确认备份目标路径不会覆盖已有文件；代码使用 `FileMode.CreateNew`。
+
+## 5. 网络
+
+- [ ] 客户浏览器可以访问 SPC 服务器地址。
+- [ ] SPC 服务器可以访问测试机或文件服务器上的 UNC 共享目录。
+- [ ] 测试机可以写入 XML 共享目录。
+- [ ] SPC 服务运行账号可以读取 XML 文件。
+- [ ] SPC 服务运行账号可以移动 XML 文件。
+- [ ] SPC 服务运行账号可以创建 `Success` 和 `Failed` 子目录。
+- [ ] DNS/主机名解析正常；如使用 IP，UNC 路径格式已确认。
+- [ ] 客户现场网络断开后的恢复责任人已明确【待确认】。
+
+## 6. 首次初始化
+
+- [ ] 服务已启动。
+- [ ] 在服务器本机访问：
+
+```plaintext
+http://localhost:5218/Setup
+```
+
+- [ ] 已创建首个 Root 管理员。
+- [ ] 管理员密码不少于12位，并满足现场密码策略。
+- [ ] 已设置全局 SPC PASS 有效期，范围 1 到 525600 分钟。
+- [ ] 初始化后 `/Setup` 不再允许重复初始化。
+- [ ] 可访问 `/Account/Login` 并登录。
+
+## 7. 用户和权限
+
+- [ ] Root 账号至少保留一个。
+- [ ] 已创建 Engineer 账号。
+- [ ] 已创建 Operator 账号。
+- [ ] 已验证 Operator 只能查看/上传/查询，不能进入基础资料、规则、XML采集、审计、用户管理。
+- [ ] 已验证 Engineer 可维护基础资料、规则、XML采集和审计。
+- [ ] 已验证 Root 可进入用户管理。
+- [ ] 已验证修改密码功能。
+- [ ] 已记录 Root 密码应急重置命令：
+
+```powershell
+.\SPCStandard.exe --reset-root-password <userName> <newPassword>
+```
+
+## 8. 基础资料
+
+- [ ] 已创建机台。
+- [ ] 已确认机台名称与测试机 XML `Teststation` 完全一致。
+- [ ] 已确认机台默认载台 `LeftA`、`LeftB`、`RightA`、`RightB` 已生成。
+- [ ] 已根据现场需要启用/禁用载台。
+- [ ] 已根据现场需要启用/禁用载台温度。
+- [ ] 已创建标准件批次。
+- [ ] 已创建标准件。
+- [ ] 已确认标准件名称与 XML `Serialnumber` 完全一致。
+- [ ] 已创建测试项目。
+- [ ] 已确认测试项目名称与 XML `Data Name` 完全一致。
+- [ ] 已配置测试项目单位。
+
+## 9. SPC规则
+
+- [ ] 已进入“标准件规则”。
+- [ ] 已选择标准件。
+- [ ] 已选择温度。
+- [ ] 已为该温度添加至少一个监控项目。
+- [ ] 已填写下限 Lower。
+- [ ] 已填写上限 Upper。
+- [ ] 如填写目标值 Target，已确认 Target 在 Lower 和 Upper 之间。
+- [ ] 已保存规则。
+- [ ] 已确认规则修改仅影响新测试。
+- [ ] 已确认停用项目会从相关规则移除。
+
+## 10. XML共享目录采集
+
+- [ ] 已进入“XML共享目录采集”。
+- [ ] 已填写 UNC 路径，例如：
+
+```plaintext
+\\server\share\spc
+```
+
+- [ ] 已启用自动采集。
+- [ ] 已确认系统每10秒扫描一次顶层 `*.xml`。
+- [ ] 已确认 XML 文件连续两轮大小和修改时间不变后才会处理。
+- [ ] 已确认成功文件进入 `Success`。
+- [ ] 已确认失败文件进入 `Failed`。
+- [ ] 已确认“最近扫描”“最后成功”“最后失败”“LastError”显示正常。
+- [ ] 已验证相同内容不会重复创建测试或续期。
+
+## 11. 测试数据验证
+
+- [ ] 测试机生成 XML。
+- [ ] XML 进入共享目录顶层。
+- [ ] SPC 系统扫描到 XML。
+- [ ] XML 成功归档到 `Success`。
+- [ ] Web “测试历史”出现记录。
+- [ ] “测试结果详情”可查看项目结果。
+- [ ] “机台SPC看板”状态刷新。
+- [ ] “SPC数据看板”可查询曲线。
+- [ ] 故意放入错误 XML 后，可进入 `Failed` 并显示错误。
+
+## 12. API验证
+
+- [ ] 已确认 API Key 请求头名称：
+
+```plaintext
+X-SPC-API-KEY
+```
+
+- [ ] 已验证版本接口可匿名访问：
+
+```plaintext
+GET /api/system/version
+```
+
+- [ ] 已验证机台状态接口：
+
+```plaintext
+GET /api/machines/spc-status
+GET /api/machines/by-name/spc-status?name=<机台名称>
+GET /api/machines/{machineId}/spc-status
+```
+
+- [ ] 已验证 JSON 提交接口【如现场使用】：
+
+```plaintext
+POST /api/spc/tests
+```
+
+- [ ] 已验证文件上传接口【如现场使用】：
+
+```plaintext
+POST /api/spc/tests/upload
+```
+
+## 13. 日志和审计
+
+- [ ] 日志目录存在：`App_Data\logs`。
+- [ ] 日志文件按日期生成：`spc-yyyyMMdd.log`。
+- [ ] 已验证 XML 扫描失败会写入日志。
+- [ ] 已验证规则修改、用户维护、XML配置等操作写入审计。
+- [ ] Engineer/Root 可查看“审计记录”。
+
+## 14. 备份
+
+- [ ] 已制定数据库备份周期【待确认】。
+- [ ] 已测试 `--backup` 备份。
+- [ ] 已备份 `appsettings.json`。
+- [ ] 已备份 `App_Data\keys`。
+- [ ] 已确认 XML Success/Failed 归档文件保留策略【待确认】。
+- [ ] 已确认备份文件可复制到恢复环境验证。
+
+## 15. 上线确认
+
+- [ ] Web 首页可访问。
+- [ ] 登录正常。
+- [ ] 用户权限正常。
+- [ ] 机台看板正常刷新。
+- [ ] XML采集正常。
+- [ ] 人工上传正常【如使用】。
+- [ ] API查询正常【如使用】。
+- [ ] 数据库备份正常。
+- [ ] 日志正常生成。
+- [ ] 客户IT、SPC管理员、测试工程师已完成交接。

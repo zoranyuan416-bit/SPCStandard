@@ -1,0 +1,5 @@
+@page
+@model AuditModel
+@{ ViewData["Title"] = UiText.Text("审计记录", "Audit Log"); }
+<p>@UiText.Text($"共 {Model.Total} 条，第 {Model.PageNumber} 页。时间以UTC显示。", $"{Model.Total} records, page {Model.PageNumber}. Times are in UTC.")</p><table class="table"><thead><tr><th>@UiText.Text("时间", "Time")</th><th>@UiText.Text("操作者ID", "Operator ID")</th><th>@UiText.Text("动作", "Action")</th><th>@UiText.Text("内容", "Details")</th></tr></thead><tbody>@foreach(var r in Model.Rows) { <tr><td>@r.CreatedAt.ToString("u")</td><td>@r.Actor</td><td>@r.Action</td><td><pre>@r.Details</pre></td></tr> }</tbody></table>
+@if(Model.PageNumber>1) { <a asp-route-PageNumber="@(Model.PageNumber-1)">@UiText.Text("上一页", "Previous")</a> } @if(Model.PageNumber*50<Model.Total) { <a asp-route-PageNumber="@(Model.PageNumber+1)">@UiText.Text("下一页", "Next")</a> }

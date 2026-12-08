@@ -1,0 +1,457 @@
+# 《SPC系统配置说明》
+
+> 本文档仅说明当前代码实际读取或实际存在的配置项。未在代码中发现的配置项不作为已支持项描述。
+
+## 1. 配置文件清单
+
+当前代码库中已确认的配置文件：
+
+| 文件 | 用途 |
+|---|---|
+| `SPCStandard/appsettings.json` | 主配置文件 |
+| `SPCStandard/appsettings.Development.json` | 开发环境日志配置覆盖 |
+| `SPCStandard/Properties/launchSettings.json` | Visual Studio/开发启动配置 |
+| `SPCStandard/Properties/PublishProfiles/FolderProfile.pubxml` | 文件夹发布配置 |
+
+未发现：
+
+- `appsettings.Production.json`
+- `web.config`
+
+## 2. appsettings.json
+
+当前内容：
+
+```json
+{
+  "Logging": {
+	"LogLevel": {
+	  "Default": "Information",
+	  "Microsoft.AspNetCore": "Warning"
+	},
+	"File": {
+	  "Directory": "App_Data\\logs"
+	}
+  },
+  "Hosting": {
+	"Urls": "http://localhost:5218;http://10.30.150.183:5218/"
+  },
+  "Api": {
+	"Key": "SPCStandard-Test-Key-ChangeMe"
+  },
+  "AllowedHosts": "*"
+}
+```
+
+### 2.1 Logging:LogLevel:Default
+
+| 项 | 说明 |
+|---|---|
+| 含义 | 默认日志级别 |
+| 当前值 | `Information` |
+| 是否必须 | 否 |
+| 修改后是否重启 | 是 |
+| 代码依据 | ASP.NET Core Logging配置 + `FileLoggerProvider` |
+
+### 2.2 Logging:LogLevel:Microsoft.AspNetCore
+
+| 项 | 说明 |
+|---|---|
+| 含义 | ASP.NET Core框架日志级别 |
+| 当前值 | `Warning` |
+| 是否必须 | 否 |
+| 修改后是否重启 | 是 |
+
+### 2.3 Logging:File:Directory
+
+| 项 | 说明 |
+|---|---|
+| 含义 | 自定义文件日志目录 |
+| 当前值 | `App_Data\logs` |
+| 默认逻辑 | 如果未配置，则使用 `{ContentRoot}\App_Data\logs` |
+| 是否必须 | 否 |
+| 修改后是否重启 | 是 |
+| 注意 | 程序运行账号必须有创建目录和写文件权限 |
+
+日志文件名格式：
+
+```plaintext
+spc-yyyyMMdd.log
+```
+
+### 2.4 Hosting:Urls
+
+| 项 | 说明 |
+|---|---|
+| 含义 | Kestrel监听地址，多个地址用分号分隔 |
+| 当前值 | `http://localhost:5218;http://10.30.150.183:5218/` |
+| 是否必须 | 否；未配置时使用 ASP.NET Core 默认地址 |
+| 修改后是否重启 | 是 |
+| 代码依据 | `builder.WebHost.UseUrls(...)` |
+
+注意：
+
+- 如果端口被占用，会出现地址绑定失败。
+- 如果要让其他电脑访问，需要监听服务器内网IP或通配地址，并配置防火墙。
+- 如配置 HTTPS 地址，代码会启用 HSTS（非开发环境）和 HTTPS Redirection。
+
+### 2.5 Api:Key
+
+| 项 | 说明 |
+|---|---|
+| 含义 | API Key认证密钥 |
+| 当前值 | `SPCStandard-Test-Key-ChangeMe` |
+| 是否必须 | 外部API Key访问需要 |
+| 修改后是否重启 | 是 |
+| 请求头 | `X-SPC-API-KEY` |
+
+强烈建议部署时修改默认值。
+
+### 2.6 AllowedHosts
+
+| 项 | 说明 |
+|---|---|
+| 含义 | ASP.NET Core Host过滤配置 |
+| 当前值 | `*` |
+| 是否必须 | 否 |
+| 修改后是否重启 | 是 |
+
+## 3. appsettings.Development.json
+
+当前内容：
+
+```json
+{
+  "Logging": {
+	"LogLevel": {
+	  "Default": "Information",
+	  "Microsoft.AspNetCore": "Warning"
+	}
+  }
+}
+```
+
+仅覆盖开发环境日志级别。
+
+## 4. 数据库连接配置
+
+代码读取：
+
+```plaintext
+ConnectionStrings:Spc
+```
+
+如果未配置，默认连接字符串为：
+
+```plaintext
+Data Source={ContentRoot}\App_Data\spc.db;Foreign Keys=True;Default Timeout=30
+```
+
+其中：
+
+- `{ContentRoot}` 为程序内容根目录。
+- 默认会在启动时创建 `App_Data`。
+- 数据库类型为 SQLite。
+
+自定义示例：
+
+```json
+{
+  "ConnectionStrings": {
+	"Spc": "Data Source=D:\\SPCData\\spc.db;Foreign Keys=True;Default Timeout=30"
+  }
+}
+```
+
+注意：
+
+- 目录必须存在或运行账号可创建。
+- SQLite 文件不建议放在不稳定网络盘上【待确认现场策略】。
+- 程序初始化时会执行 WAL：`PRAGMA journal_mode=WAL;`。
+
+## 5. 首次初始化配置
+
+除 Web `/Setup` 页面外，系统也支持命令行初始化。
+
+命令：
+
+```powershell
+.\SPCStandard.exe --initialize
+```
+
+读取配置：
+
+| 配置项 | 含义 | 约束 |
+|---|---|---|
+| `Bootstrap:UserName` | 首个 Root 用户名 | 必填 |
+| `Bootstrap:Password` | 首个 Root 密码 | 必填，满足Identity密码策略 |
+| `Bootstrap:ValidityMinutes` | SPC有效期分钟 | 1 到 525600 |
+
+示例：
+
+```json
+{
+  "Bootstrap": {
+	"UserName": "root",
+	"Password": "ChangeMe-123456!",
+	"ValidityMinutes": "1440"
+  }
+}
+```
+
+安全建议：不要把生产密码长期明文保存在 `appsettings.json`；可使用环境变量或外部安全配置【待确认现场方式】。
+
+## 6. 备份配置
+
+命令：
+
+```powershell
+.\SPCStandard.exe --backup
+```
+
+读取配置：
+
+| 配置项 | 含义 |
+|---|---|
+| `Maintenance:BackupPath` | 新备份文件路径 |
+
+示例：
+
+```json
+{
+  "Maintenance": {
+	"BackupPath": "D:\\SPCBackup\\spc-20261001.db"
+  }
+}
+```
+
+注意：
+
+- 目标文件必须不存在；代码使用 `FileMode.CreateNew`。
+- 备份后会执行 SQLite `PRAGMA integrity_check`。
+- 如果完整性校验失败，备份文件会被删除。
+
+## 7. launchSettings.json
+
+开发环境配置：
+
+```json
+{
+  "profiles": {
+	"http": {
+	  "commandName": "Project",
+	  "dotnetRunMessages": true,
+	  "launchBrowser": true,
+	  "applicationUrl": "http://localhost:5218;http://10.30.150.183:5218",
+	  "environmentVariables": {
+		"ASPNETCORE_ENVIRONMENT": "Development"
+	  }
+	},
+	"https": {
+	  "commandName": "Project",
+	  "dotnetRunMessages": true,
+	  "launchBrowser": true,
+	  "applicationUrl": "http://localhost:5218;http://10.30.150.183:5218",
+	  "environmentVariables": {
+		"ASPNETCORE_ENVIRONMENT": "Development"
+	  }
+	}
+  }
+}
+```
+
+说明：
+
+- 仅用于 Visual Studio / `dotnet run` 开发启动。
+- 两个 profile 实际都配置 HTTP 地址，没有 HTTPS 地址。
+- 生产部署以发布目录中的 `appsettings.json` 和启动方式为准。
+
+## 8. 发布配置 FolderProfile.pubxml
+
+当前发布配置：
+
+| 项 | 值 |
+|---|---|
+| `WebPublishMethod` | `FileSystem` |
+| `PublishProvider` | `FileSystem` |
+| `LastUsedBuildConfiguration` | `Release` |
+| `LastUsedPlatform` | `Any CPU` |
+| `PublishUrl` | `C:\SPCStandard\` |
+| `PublishDir` | `C:\SPCStandard\` |
+| `TargetFramework` | `net10.0` |
+| `RuntimeIdentifier` | `win-x64` |
+| `SelfContained` | `false` |
+| `DeleteExistingFiles` | `false` |
+| `LaunchSiteAfterPublish` | `false` |
+
+对应命令示例：
+
+```powershell
+dotnet publish .\SPCStandard\SPCStandard.csproj -c Release -r win-x64 --self-contained false -o C:\SPCStandard\
+```
+
+## 9. XML采集配置
+
+XML采集配置不在 `appsettings.json` 中，而是保存在数据库表 `XmlCollectionSettings`，通过页面 `/XmlCollection` 维护。
+
+字段：
+
+| 字段 | 含义 |
+|---|---|
+| `DirectoryPath` | UNC共享目录路径 |
+| `IsEnabled` | 是否启用自动采集 |
+| `LastError` | 最近错误 |
+| `LastScanAt` | 最近扫描时间 |
+| `LastSuccessFile` | 最近成功文件 |
+| `LastSuccessAt` | 最近成功时间 |
+| `LastFailedFile` | 最近失败文件 |
+| `LastFailedAt` | 最近失败时间 |
+| `LastObservedFileCount` | 最近观察到的顶层XML数量 |
+
+路径要求由代码校验：
+
+- 必须是 UNC 路径。
+- 不能以 `\\?\` 或 `\\.\` 开头。
+- 示例：`\\server\share\spc`。
+- 启用采集时路径不能为空。
+- 最大长度 1000。
+
+## 10. DataProtection配置
+
+代码配置：
+
+```plaintext
+ApplicationName = SPCStandard
+KeysPath = App_Data\keys
+Windows下使用DPAPI保护Keys
+```
+
+部署/恢复注意：
+
+- 备份系统时应备份 `App_Data\keys`。
+- Windows 下 Key 使用 DPAPI 保护，跨机器恢复时需现场验证【待确认】。
+
+## 11. 上传限制配置
+
+代码中固定限制：
+
+| 限制 | 值 | 代码位置 |
+|---|---:|---|
+| Form MultipartBodyLengthLimit | 5MB | `Program.cs` |
+| Kestrel MaxRequestBodySize | 6MB | `Program.cs` |
+| JSON提交 `/api/spc/tests` | 1MB | `SpcTestsController` |
+| CSV/XLSX文件 | 1字节到4MB | `FileImportService` |
+| XML文件 | 1字节到4MB | `XmlImportService` |
+| CSV/XLSX最多数据行 | 10000行 | `FileImportService` |
+| CSV/XLSX最多列 | 204列 | `FileImportService` |
+| XLSX解压内容 | 32MB | `FileImportService` |
+| 每次提交标准件数量 | 1到100颗 | `SpcTestService` |
+| 每颗标准件项目数量 | 最多200项 | `SpcTestService` |
+
+这些限制当前不是配置项，修改需要改代码并重新发布。
+
+## 12. 后台任务参数
+
+当前代码中固定值：
+
+| 后台任务 | 周期 | 是否配置项 |
+|---|---:|---|
+| `XmlCollectionWorker` | 每10秒 | 否 |
+| `ExpirationWorker` | 每30秒 | 否 |
+| 机台看板前端刷新 | 每15秒 | 否，写在 `wwwroot/js/site.js` |
+| 看板剩余时间前端递减 | 每1秒 | 否 |
+
+## 13. 安全配置
+
+### 13.1 Cookie
+
+| 项 | 值 |
+|---|---|
+| LoginPath | `/Account/Login` |
+| AccessDeniedPath | `/Account/Denied` |
+| HttpOnly | true |
+| SameSite | Strict |
+| SecurePolicy | SameAsRequest |
+
+### 13.2 密码与锁定
+
+| 项 | 值 |
+|---|---|
+| Password.RequiredLength | 12 |
+| Lockout.MaxFailedAccessAttempts | 5 |
+| Lockout.DefaultLockoutTimeSpan | 15分钟 |
+| SecurityStampValidator.ValidationInterval | 0 |
+
+## 14. 环境变量配置示例
+
+ASP.NET Core 支持用环境变量覆盖配置。示例：
+
+```powershell
+$env:Hosting__Urls = "http://0.0.0.0:5218"
+$env:Api__Key = "现场API密钥"
+$env:ConnectionStrings__Spc = "Data Source=D:\SPCData\spc.db;Foreign Keys=True;Default Timeout=30"
+```
+
+命令行初始化示例：
+
+```powershell
+$env:Bootstrap__UserName = "root"
+$env:Bootstrap__Password = "ChangeMe-123456!"
+$env:Bootstrap__ValidityMinutes = "1440"
+.\SPCStandard.exe --initialize
+```
+
+## 15. 配置修改后的验证
+
+修改 `Hosting:Urls` 后：
+
+```powershell
+netstat -ano | findstr :5218
+```
+
+修改 API Key 后：
+
+```powershell
+curl -H "X-SPC-API-KEY: <key>" http://localhost:5218/api/machines/spc-status
+```
+
+修改数据库路径后：
+
+- 启动程序。
+- 检查目标目录是否生成数据库文件。
+- 登录系统验证数据。
+
+修改日志目录后：
+
+- 启动程序。
+- 触发一次访问或错误。
+- 检查是否生成 `spc-yyyyMMdd.log`。
+
+## 16. 配置项总表
+
+| 配置项 | 来源 | 用途 | 默认/当前 | 重启 |
+|---|---|---|---|---|
+| `Logging:LogLevel:Default` | appsettings | 日志级别 | Information | 是 |
+| `Logging:LogLevel:Microsoft.AspNetCore` | appsettings | 框架日志级别 | Warning | 是 |
+| `Logging:File:Directory` | appsettings | 文件日志目录 | App_Data\logs | 是 |
+| `Hosting:Urls` | appsettings | 监听地址 | localhost/IP:5218 | 是 |
+| `Api:Key` | appsettings | API Key | SPCStandard-Test-Key-ChangeMe | 是 |
+| `AllowedHosts` | appsettings | Host过滤 | * | 是 |
+| `ConnectionStrings:Spc` | 可选 | SQLite连接 | App_Data\spc.db | 是 |
+| `Bootstrap:UserName` | 可选 | 命令行初始化Root | 无 | 命令执行时读取 |
+| `Bootstrap:Password` | 可选 | 命令行初始化密码 | 无 | 命令执行时读取 |
+| `Bootstrap:ValidityMinutes` | 可选 | 命令行初始化有效期 | 无 | 命令执行时读取 |
+| `Maintenance:BackupPath` | 可选 | 数据库备份路径 | 无 | 命令执行时读取 |
+
+## 17. 不存在的配置项
+
+当前代码未发现以下配置项：
+
+- 报警阈值配置。
+- 邮件/短信/声光报警配置。
+- XML扫描周期配置。
+- 过期同步周期配置。
+- 历史数据保留天数配置。
+- 自动清理配置。
+- CPK/PPK规则配置。
+- 多客户隔离配置。

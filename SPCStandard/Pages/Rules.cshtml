@@ -1,0 +1,36 @@
+@page
+@model RulesModel
+@{ ViewData["Title"] = UiText.Text("标准件规则", "Standard Part Rules"); }
+<div asp-validation-summary="All"></div><p>@UiText.Text($"整机 PASS 有效时长：{Model.Minutes} 分钟。每颗标准件独立配置规则，保存后立即用于新测试。", $"Machine PASS validity: {Model.Minutes} minutes. Each standard part has its own rules, which apply to new tests after saving.")</p>
+@if(Model.CanManage) { <form method="post" asp-page-handler="Settings" class="card p-3"><input type="hidden" asp-for="PartId" /><label>@UiText.Text("新的有效时长（分钟，仅影响新提交）", "New validity (minutes; applies to future submissions)")</label><input type="number" name="minutes" value="@Model.Minutes" min="1" max="525600" required class="form-control" /><button class="btn btn-outline-primary">@UiText.Text("保存系统配置", "Save System Settings")</button></form> }
+<form method="post" asp-page-handler="PassWindow" class="card p-3">
+    <input type="hidden" asp-for="PartId" /><input type="hidden" asp-for="Temperature" />
+    <label for="pass-window">@UiText.Text("载台温度 PASS 判定窗口（分钟）", "Nest temperature PASS window (minutes)")</label>
+    <input id="pass-window" type="number" name="minutes" value="@Model.PassWindowMinutes" min="1" max="525600" required class="form-control" />
+    <small>@UiText.Text("全局应用于所有载台温度，保存后立即生效。窗口内任意一次通过即可，后续失败不会覆盖。整机有效期和续期仍单独计算。", "Applies to all nest temperatures immediately after saving. Any pass within the window counts, even if a later test fails. Machine validity and renewal are calculated separately.")</small>
+    <button class="btn btn-outline-primary">@UiText.Text("保存判定窗口", "Save PASS window")</button>
+</form>
+<form method="get"><label>@UiText.Text("标准件", "Standard Part")</label><select asp-for="PartId" class="form-select">@foreach(var p in Model.Parts) { <option value="@p.Id">@p.Name — @p.Status</option> }</select><label>@UiText.Text("温度（℃）", "Temperature (°C)")</label><select asp-for="Temperature" required class="form-select">@foreach(var t in Model.Temperatures) { <option value="@t.ToString(System.Globalization.CultureInfo.InvariantCulture)">@t ℃</option> }</select><button class="btn btn-primary">@UiText.Text("查看/配置规则", "View / Configure Rules")</button></form>
+<p>@UiText.Text("在基础资料的机台设置中增加温度。已配置规则温度：", "Add temperatures in Assets under machine settings. Configured rule temperatures: ")@foreach(var t in Model.ConfiguredTemperatures) { <a asp-route-PartId="@Model.PartId" asp-route-Temperature="@t">@t ℃</a><text>　</text> } · @UiText.Text("当前温度：", "Current temperature: ")@Model.Temperature ℃</p>
+<p>@UiText.Text("规则修改和移除立即生效，仅影响新测试；历史结果和未过期PASS不变。没有监控项目时暂停该标准件的新测试，添加项目并保存即可恢复。", "Rule changes affect new tests immediately. History and unexpired passes are preserved. New tests are paused for standard parts with no monitored items; add and save an item to resume.")</p>
+@if(Model.PartId.HasValue) {
+	@if(Model.Rules.Count == 0) { <p class="alert alert-warning">@UiText.Text("监控暂停：尚未配置项目，请添加项目并保存。", "Monitoring paused: add and save at least one test item.")</p> }
+	@foreach(var i in Model.Rules) {
+		<section class="card p-3">
+			<h2 class="h5">@i.TestItem.Name（@i.TestItem.Unit）</h2>
+			@if(Model.CanManage) {
+				<form method="post" asp-page-handler="Item">
+					<input type="hidden" asp-for="PartId" /><input type="hidden" asp-for="Temperature" /><input type="hidden" name="itemId" value="@i.TestItemId" />
+					<label>@UiText.Text("目标值（可空）", "Target (optional)")</label><input name="target" type="number" step="any" value="@i.Target?.ToString(System.Globalization.CultureInfo.InvariantCulture)" class="form-control" />
+					<label>@UiText.Text("下限", "Lower Limit")</label><input name="lower" type="number" step="any" value="@i.Lower.ToString(System.Globalization.CultureInfo.InvariantCulture)" required class="form-control" />
+					<label>@UiText.Text("上限", "Upper Limit")</label><input name="upper" type="number" step="any" value="@i.Upper.ToString(System.Globalization.CultureInfo.InvariantCulture)" required class="form-control" />
+					<button class="btn btn-primary">@UiText.Text("保存修改", "Save Changes")</button>
+				</form>
+				<form method="post" asp-page-handler="Remove" onsubmit="return confirm(this.dataset.confirm);" data-confirm="@UiText.Text("确认移除此标准件当前温度的监控项目？移除后立即生效。", "Remove this item from the selected standard part and temperature? The change takes effect immediately.")"><input type="hidden" asp-for="PartId" /><input type="hidden" asp-for="Temperature" /><input type="hidden" name="itemId" value="@i.TestItemId" /><button class="btn btn-outline-danger">@UiText.Text("移除", "Remove")</button></form>
+			} else { <p>@UiText.Text($"目标：{i.Target} · 下限：{i.Lower} · 上限：{i.Upper}", $"Target: {i.Target} · Lower limit: {i.Lower} · Upper limit: {i.Upper}")</p> }
+		</section>
+	}
+	@if(Model.CanManage) {
+		<form method="post" asp-page-handler="Item" class="card p-3"><input type="hidden" asp-for="PartId" /><input type="hidden" asp-for="Temperature" /><h2 class="h5">@UiText.Text($"添加项目（{Model.Temperature} ℃）", $"Add Item ({Model.Temperature} °C)")</h2><select name="itemId" class="form-select">@foreach(var i in Model.Items.Where(x => !Model.Rules.Any(r => r.TestItemId == x.Id))) { <option value="@i.Id">@i.Name (@i.Unit)</option> }</select><label>@UiText.Text("目标值（可空）", "Target (optional)")</label><input name="target" type="number" step="any" class="form-control" /><label>@UiText.Text("下限", "Lower Limit")</label><input name="lower" type="number" step="any" required class="form-control" /><label>@UiText.Text("上限", "Upper Limit")</label><input name="upper" type="number" step="any" required class="form-control" /><button class="btn btn-primary">@UiText.Text("保存项目", "Save Item")</button></form>
+	}
+}

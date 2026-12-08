@@ -1,0 +1,907 @@
+# 《SPC监控系统部署与使用说明》
+
+> 依据当前代码库 `SPCStandard` 项目生成。已核对的主要依据包括：`SPCStandard.csproj`、`Program.cs`、`appsettings.json`、`launchSettings.json`、`FolderProfile.pubxml`、`Models/Entities.cs`、`Data/SpcDbContext.cs`、`Controllers/Api/*`、`Services/*`、`Pages/*`。代码无法确认的信息统一标记为【待确认】。
+
+## 1. 系统概述
+
+SPC监控系统（项目/页面显示名称：`SPC Standard`、`SPC Standard Management`）是一个基于 .NET 10 的 Web 工具，用于生产现场标准件 SPC 测试管理。系统维护机台、测试载台、温度、标准件、测试项目和上下限规则，接收 CSV、XLSX、JSON 或 XML 测试数据，根据系统内配置的标准件规则自动判定 Pass/Fail，并在 Web 页面展示机台当前 SPC 状态、测试历史、SPC 数据曲线、XML采集记录和审计记录。
+
+系统解决的问题：
+
+- 统一维护机台、载台、温度、标准件、测试项目和上下限规则。
+- 自动接收人工上传文件或共享目录 XML 文件。
+- 以系统配置规则为准，不依赖 XML 文件自带 PASS 或限值。
+- 自动计算机台当前 SPC 状态、到期时间和剩余有效时间。
+- 提供历史追溯、原始上传数据下载、审计记录和用户权限管理。
+
+系统适用场景：
+
+- 内部生产现场 SPC 标准件状态监控。
+- 测试机生成 XML 文件，SPC 服务器从 UNC 共享目录自动采集。
+- 工程师手工维护标准件项目上下限，操作员上传测试结果或查看看板。
+
+系统总体架构图：
+
+```mermaid
+flowchart TD
+	T[测试机 / Tester] --> X[XML测试文件]
+	X --> S[UNC共享目录]
+	S --> W[XmlCollectionWorker 每10秒扫描]
+	W --> P[XmlImportService 解析XML]
+	U[浏览器上传 CSV/XLSX] --> F[FileImportService]
+	A[外部程序 JSON API] --> J[SpcTestsController]
+	P --> C[SpcTestService]
+	F --> C
+	J --> C
+	C --> E[SpcEvaluationService 上下限判定]
+	E --> D[(SQLite 数据库 App_Data/spc.db)]
+	D --> M[MachineSpcService 当前SPC状态]
+	M --> UI[Web页面 / API 查询]
+	BG[ExpirationWorker 每30秒同步过期] --> D
+	L[FileLoggerProvider] --> LOG[App_Data/logs/spc-yyyyMMdd.log]
+```
+
+## 2. 系统架构
+
+### 2.1 软件架构图
+
+```mermaid
+flowchart LR
+	Browser[浏览器用户] --> Razor[Razor Pages 页面]
+	Client[外部客户端/测试程序] --> API[ASP.NET Core Web API]
+	Razor --> Services[业务服务层]
+	API --> Services
+	Services --> EF[EF Core 10]
+	EF --> SQLite[(SQLite)]
+	Services --> Logger[文件日志]
+	Services --> Audit[审计记录]
+	Worker1[XmlCollectionWorker] --> Services
+	Worker2[ExpirationWorker] --> Services
+```
+
+实际技术：
+
+- Web 框架：ASP.NET Core，项目 SDK 为 `Microsoft.NET.Sdk.Web`。
+- 页面技术：Razor Pages。
+- API：ASP.NET Core MVC Controller。
+- 数据库：SQLite，EF Core 10，连接默认指向 `App_Data/spc.db`。
+- 用户认证：ASP.NET Core Identity Cookie 登录 + API Key 认证。
+- 后台任务：`ExpirationWorker`、`XmlCollectionWorker`。
+- 日志：自定义 `FileLoggerProvider`，写入文件。
+
+### 2.2 数据流图
+
+```mermaid
+flowchart TD
+	subgraph Input[数据输入]
+		CSV[CSV/XLSX上传]
+		JSON[JSON API提交]
+		XML[XML共享目录采集]
+	end
+	CSV --> ParseFile[解析文件]
+	JSON --> ParseJson[解析JSON]
+	XML --> ParseXml[解析XML]
+	ParseFile --> Submit[统一提交 SpcTestService]
+	ParseJson --> Submit
+	ParseXml --> Submit
+	Submit --> Validate[校验机台/载台/温度/标准件/规则]
+	Validate --> Evaluate[逐项目上下限判定]
+	Evaluate --> Save[(保存测试、明细、原始数据)]
+	Save --> Recalc[重算机台/载台温度状态]
+	Recalc --> Dashboard[机台SPC看板/API]
+```
+
+### 2.3 SPC数据处理流程图
+
+```mermaid
+flowchart TD
+	A[接收测试数据] --> B{数据格式合法?}
+	B -- 否 --> ERR[返回业务错误 / XML归档Failed]
+	B -- 是 --> C[按名称匹配机台]
+	C --> D[按TestNest匹配载台]
+	D --> E[按Temperature匹配温度]
+	E --> F[按PartName/Serialnumber匹配标准件]
+	F --> G[读取标准件对应温度规则]
+	G --> H[比较 Actual 与 Lower/Upper]
+	H --> I{项目全部Pass?}
+	I -- 是 --> P[标准件Pass]
+	I -- 否 --> Q[标准件Fail]
+	P --> R[同载台同温度任意标准件Pass则该温度Pass]
+	Q --> R
+	R --> S{全部启用载台/温度均Pass?}
+	S -- 是 --> OK[机台Pass并设置有效期]
+	S -- 否且有Fail --> NG[机台Fail]
+	S -- 缺少数据 --> NT[NotTested/Expired]
+```
+
+### 2.4 系统部署拓扑图
+
+```mermaid
+flowchart TD
+	subgraph NET[客户内网]
+		T1[Tester 01]
+		T2[Tester 02]
+		Tn[Tester N]
+		Share[UNC共享目录\\server\share\spc]
+		Server[SPC服务器]
+		Browser[客户浏览器]
+	end
+	T1 --> Share
+	T2 --> Share
+	Tn --> Share
+	Server --> Share
+	Server --> Web[.NET 10 SPCStandard Web]
+	Web --> DB[(SQLite App_Data/spc.db)]
+	Web --> Logs[App_Data/logs]
+	Browser --> Web
+```
+
+## 3. 系统运行环境
+
+### 3.1 服务器要求
+
+| 项目 | 要求 |
+|---|---|
+| 操作系统 | 代码支持 Windows Service；实际 Windows 版本【待确认】 |
+| .NET | `net10.0`，部署需安装 .NET 10 Runtime 或 Hosting Bundle |
+| CPU | 【待确认】代码未指定 |
+| 内存 | 【待确认】代码未指定 |
+| 磁盘 | 需要保存发布目录、`App_Data/spc.db`、日志、DataProtection Keys；容量【待确认】 |
+| 数据库 | SQLite，本地文件数据库 |
+| Web服务器 | 可直接 Kestrel 运行；IIS 可作为 ASP.NET Core 托管方式，但项目未提供专用 `web.config` |
+| 浏览器 | 现代浏览器【待确认】，页面使用 Bootstrap 与原生 JavaScript |
+| 网络 | 浏览器可访问 SPC 服务器端口；SPC 服务账号可访问 UNC 共享目录 |
+
+## 4. 软件部署
+
+### 4.1 部署前准备
+
+需准备：
+
+- Windows 服务器【待确认具体版本】。
+- .NET 10 运行环境。
+- SPC 程序发布目录。当前发布配置示例为 `C:\SPCStandard\`。
+- 端口：配置文件当前监听 `5218`。
+- 防火墙：允许客户端访问 SPC 服务器配置的 HTTP 端口。
+- 数据目录：程序根目录下 `App_Data`。
+- 日志目录：默认 `App_Data\logs`。
+- 数据库文件：默认 `App_Data\spc.db`。
+- DataProtection Key 目录：`App_Data\keys`。
+- XML共享目录：由页面“XML共享目录采集”配置，必须是 UNC 路径，例如 `\\server\share\spc`。
+- 运行服务账号：需要对 UNC 目录具备读取、移动文件、创建子目录权限。
+
+### 4.2 安装 .NET 环境
+
+项目目标框架是 `net10.0`，发布配置为 `SelfContained=false`，因此目标服务器需要安装 .NET 10 运行环境。
+
+- 直接 Kestrel/Windows Service 运行：安装 `.NET 10 Runtime`。
+- IIS 托管：安装 `.NET 10 Hosting Bundle`。
+- 在服务器上重新编译/发布：需要 `.NET 10 SDK`。
+
+验证命令：
+
+```powershell
+dotnet --info
+```
+
+## 5. 发布SPC系统
+
+当前项目发布配置文件：`SPCStandard/Properties/PublishProfiles/FolderProfile.pubxml`。
+
+已配置内容：
+
+| 项 | 值 |
+|---|---|
+| BuildConfiguration | Release |
+| Platform | Any CPU |
+| TargetFramework | net10.0 |
+| RuntimeIdentifier | win-x64 |
+| SelfContained | false |
+| PublishDir | `C:\SPCStandard\` |
+| DeleteExistingFiles | false |
+
+推荐发布命令：
+
+```powershell
+dotnet publish .\SPCStandard\SPCStandard.csproj -c Release -r win-x64 --self-contained false -o C:\SPCStandard\
+```
+
+如果在解决方案根目录执行，请确保当前目录包含 `SPCStandard` 子目录。
+
+## 6. 服务器部署
+
+### 方案A：直接运行（Kestrel）
+
+发布后进入发布目录：
+
+```powershell
+cd C:\SPCStandard
+.\SPCStandard.exe
+```
+
+或使用 DLL：
+
+```powershell
+dotnet .\SPCStandard.dll
+```
+
+访问地址以配置 `Hosting:Urls` 为准。当前 `appsettings.json`：
+
+```plaintext
+http://localhost:5218
+http://10.30.150.183:5218/
+```
+
+### 方案B：IIS部署
+
+项目本身是 ASP.NET Core Web 项目，可部署到 IIS，但当前代码库未提供专用 `web.config`。如使用 IIS，应按 ASP.NET Core 通用方式部署：
+
+1. 安装 IIS。
+2. 安装 .NET 10 Hosting Bundle。
+3. 发布项目到目标目录。
+4. 在 IIS 创建网站或应用。
+5. 应用程序池设置为“无托管代码”。
+6. 网站物理路径指向发布目录。
+7. 配置端口和防火墙。
+8. 确保应用池账号对发布目录、`App_Data`、UNC共享目录有权限。
+9. 启动网站后访问。
+
+由于项目未提供专用 IIS 配置，IIS 方案需现场验证。
+
+### 方案C：Windows Service
+
+`Program.cs` 中包含：当进程作为 Windows Service 运行时，服务名称为 `SPC Standard`。
+
+可使用如下方式创建服务（路径按实际发布目录调整）：
+
+```powershell
+sc.exe create "SPC Standard" binPath= "C:\SPCStandard\SPCStandard.exe" start= auto
+sc.exe start "SPC Standard"
+```
+
+停止服务：
+
+```powershell
+sc.exe stop "SPC Standard"
+```
+
+推荐部署方式：客户现场长期运行建议使用 Windows Service；调试或临时验证可直接运行 EXE。
+
+## 7. 系统配置
+
+### 7.1 appsettings.json
+
+| 配置项 | 含义 | 当前示例 | 是否必须 | 修改后是否需重启 |
+|---|---|---|---|---|
+| `Logging:LogLevel:Default` | 默认日志级别 | `Information` | 否 | 是 |
+| `Logging:LogLevel:Microsoft.AspNetCore` | ASP.NET Core日志级别 | `Warning` | 否 | 是 |
+| `Logging:File:Directory` | 文件日志目录 | `App_Data\logs` | 否 | 是 |
+| `Hosting:Urls` | Kestrel监听地址 | `http://localhost:5218;http://10.30.150.183:5218/` | 否 | 是 |
+| `Api:Key` | API Key认证密钥 | `SPCStandard-Test-Key-ChangeMe` | API调用需要 | 是 |
+| `AllowedHosts` | ASP.NET Core Host过滤 | `*` | 否 | 是 |
+
+### 7.2 appsettings.Development.json
+
+仅覆盖日志级别。未发现 `appsettings.Production.json`。
+
+### 7.3 连接字符串
+
+代码读取 `ConnectionStrings:Spc`。若未配置，则默认使用：
+
+```plaintext
+Data Source={ContentRoot}\App_Data\spc.db;Foreign Keys=True;Default Timeout=30
+```
+
+### 7.4 命令行维护配置
+
+| 配置项 | 用途 |
+|---|---|
+| `Bootstrap:UserName` | `--initialize` 时创建首个 Root 用户 |
+| `Bootstrap:Password` | `--initialize` 时 Root 密码 |
+| `Bootstrap:ValidityMinutes` | `--initialize` 时全局SPC有效期 |
+| `Maintenance:BackupPath` | `--backup` 备份目标文件路径 |
+
+## 8. 测试机XML数据配置
+
+XML 自动采集通过“XML共享目录采集”页面配置，不在 `appsettings.json` 中配置。路径必须为 UNC 共享目录，例如：
+
+```plaintext
+\\server\share\spc
+```
+
+XML处理流程：
+
+```mermaid
+flowchart TD
+	A[测试机生成XML] --> B[写入UNC共享目录顶层]
+	B --> C[XmlCollectionWorker 每10秒扫描*.xml]
+	C --> D{连续两轮大小和修改时间不变?}
+	D -- 否 --> C
+	D -- 是 --> E{可独占读取?}
+	E -- 否 --> C
+	E -- 是 --> F[计算SHA256]
+	F --> G{内容是否已处理?}
+	G -- 是 --> K[按已有记录归档]
+	G -- 否 --> H[XmlImportService解析]
+	H --> I[SpcTestService提交]
+	I --> J[写入采集记录]
+	J --> K{处理成功?}
+	K -- 成功 --> S[移动到Success]
+	K -- 失败 --> F2[移动到Failed]
+```
+
+XML要求：
+
+- 文件大小：1 字节到 4MB。
+- 根元素必须为 `Results`。
+- 每个 XML 必须包含一个 `Result` 测试记录。
+- 必须包含一个 `Header`。
+- `Header` 的 `Lotnumber` 必须为 `SPC`。
+- `Header` 的 `Teststation` 匹配机台名称。
+- `Header` 的 `Serialnumber` 匹配标准件名称。
+- `HeaderMisc/Item` 中 `Description="TestNest"` 的值匹配载台名称，且必须唯一。
+- `Result` 的 `endDateTime` 为测试完成时间。
+- 每个 `TestStep` 必须有合法 `Temperature`。
+- `Data` 的 `Name` 精确匹配已配置规则项目。
+- 被监控项目必须为 `DataType="Numeric"`。
+- XML中自带限值和PASS不作为判定依据。
+
+成功/失败处理：
+
+- 成功处理后移动到共享目录下 `Success` 子目录。
+- 校验失败后移动到 `Failed` 子目录。
+- 归档文件名格式为：`{SHA256}-{GUID}.xml`。
+- 原始文件名保存在数据库 `XmlCollectionRecords.FileName`。
+- 相同内容不会重复创建测试或续期。
+- 如果文件在处理期间被替换，则不移动新内容，留待下一轮处理。
+- 共享目录断开或归档失败会在下一轮重试，并记录 `LastError`。
+
+断网/积压处理：
+
+- 测试机断网：XML无法写入共享目录，SPC系统无法采集，需恢复测试机到共享目录连接。
+- SPC服务器断网或无权限：扫描失败，页面显示最后错误，日志记录警告/错误。
+- XML积压：系统每10秒扫描顶层 XML，逐个处理；大量积压时需检查文件大小、锁定状态和失败原因。
+
+## 9. 系统首次启动
+
+首次启动流程：
+
+```mermaid
+flowchart TD
+	A[发布并启动SPCStandard] --> B[程序创建App_Data]
+	B --> C[空数据库自动Migrate并启用WAL]
+	C --> D[本机浏览器访问localhost]
+	D --> E[跳转/Setup]
+	E --> F[创建Root管理员和有效期]
+	F --> G[跳转登录页]
+	G --> H[登录系统]
+	H --> I[配置基础资料]
+	I --> J[配置标准件规则]
+	J --> K[配置XML共享目录或上传测试]
+	K --> L[验证看板和历史]
+```
+
+首次部署Checklist见独立文件《SPC监控系统部署Checklist.md》。
+
+## 10. 用户登录
+
+- 登录页面：`/Account/Login`。
+- 首次设置页面：`/Setup`。
+- 系统不提供默认账号或公开注册。
+- 首次运行必须在服务器本机通过 `localhost` 或回环地址访问 `/Setup`。
+- 登录失败多次会触发锁定策略：最多失败 5 次，默认锁定 15 分钟。
+- 密码最短 12 位。页面提示要求包含大写字母、小写字母、数字和符号；实际复杂度由 ASP.NET Core Identity 默认规则和代码配置共同决定。
+- 修改密码页面：`/Account/Password`。
+
+登录流程：
+
+```mermaid
+flowchart TD
+	A[访问受保护页面] --> B{系统已初始化?}
+	B -- 否 --> C{本机localhost访问?}
+	C -- 是 --> D[/Setup创建Root]
+	C -- 否 --> E[503/403]
+	B -- 是 --> F[/Account/Login]
+	F --> G{用户名密码正确?}
+	G -- 是 --> H[进入系统]
+	G -- 否 --> I[显示登录失败并累计失败次数]
+```
+
+## 11. 用户和权限管理
+
+角色来自代码：`Root`、`Engineer`、`Operator`。
+
+| 功能 | Operator | Engineer | Root |
+|---|---:|---:|---:|
+| 查看机台看板 | 是 | 是 | 是 |
+| 查看SPC数据看板 | 是 | 是 | 是 |
+| 上传CSV/XLSX测试 | 是 | 是 | 是 |
+| 查看测试历史/详情 | 是 | 是 | 是 |
+| 修改本人密码 | 是 | 是 | 是 |
+| 基础资料与标准件 | 否 | 是 | 是 |
+| 标准件规则 | 否 | 是 | 是 |
+| XML采集配置 | 否 | 是 | 是 |
+| 审计记录 | 否 | 是 | 是 |
+| 用户管理 | 否 | 否 | 是 |
+
+## 12. SPC标准管理
+
+本系统没有名为“Standard Management”的独立页面；实际标准管理由“基础资料与标准件”和“标准件规则”组成。
+
+### 12.1 基础资料
+
+页面：`/Assets`，标题“基础资料与标准件”。可维护：
+
+- 机台：名称、产线、启用状态、载台、温度。
+- 标准件批次。
+- 标准件：名称、型号、状态。
+- 测试项目：名称、单位、启用状态。
+- 标准件报废/更换关系。
+
+新建机台默认创建四个载台：`LeftA`、`LeftB`、`RightA`、`RightB`。
+
+### 12.2 规则配置
+
+页面：`/Rules`，标题“标准件规则”。规则字段：
+
+- 标准件。
+- 温度。
+- 测试项目。
+- 目标值 `Target`（可空）。
+- 下限 `Lower`。
+- 上限 `Upper`。
+
+约束：
+
+- 下限 ≤ 上限。
+- 目标值如填写，必须位于上下限之间。
+- 规则只影响新测试；历史结果和未过期状态不重算。
+- 移除测试项目会从相关规则移除。
+
+## 13. SPC监控
+
+主页面：`/`，标题“机台SPC看板”。字段以实际页面为准：
+
+- 机台名称。
+- 产线。
+- 启用。
+- 当前SPC。
+- 载台 / 温度。
+- 到期时间。
+- 剩余。
+- 最近测试。
+
+状态：`NotTested`、`Pass`、`Fail`、`Expired`、`Exempt`。
+
+页面每15秒调用 `/api/machines/spc-status` 刷新，剩余时间每秒在浏览器本地递减。
+
+未实现字段：当前代码没有 Lot、Product、CPK、PPK、Mean、Sigma、UCL、LCL 等统计字段；文档不得作为已支持功能描述。
+
+## 14. SPC图表
+
+页面：`/SpcChart`，标题“SPC数据看板”。
+
+实际支持：
+
+- 按机台、载台、温度、监控项目、开始时间、结束时间查询。
+- 最多绘制前 2000 条点。
+- 曲线时间优先使用设备测试完成时间，缺失时使用服务器接收时间。
+- 蓝色：实测值。
+- 红色：上限。
+- 橙色：下限。
+- 虚线：目标值（如有）。
+- 超限点用红色大点显示。
+- 表格显示曲线时间UTC、SN/标准件、载台、温度、项目、实测、下限、上限、结果、详情。
+
+未实现：Xbar Chart、R Chart、Histogram、CPK、PPK 导出功能未在代码中发现。
+
+## 15. 报警机制
+
+当前代码未发现独立报警模块、报警级别、报警确认或报警推送功能。系统通过以下方式体现异常：
+
+- 机台状态为 `Fail`、`Expired`、`NotTested`。
+- 看板按状态显示样式。
+- 最近测试 NG 项目通过 API 返回 `ngItems`。
+- XML采集失败记录在 XML采集页面和日志中。
+
+因此“报警功能”应理解为页面状态提示，不是独立报警系统。
+
+## 16. 数据查询
+
+支持的查询：
+
+- `/History`：机台名称、标准件名称、结果（Pass/Fail）、开始时间、截止时间、分页。
+- `/SpcChart`：机台名称、载台、温度、监控项目、开始时间、结束时间。
+- `/api/spc/tests`：machine、part、result、from、to、page。
+
+未发现按 Lot、Product、Operation、Station 的查询功能。XML中 Lotnumber 必须为 `SPC`，但不作为查询字段保存。
+
+## 17. 数据导出
+
+当前代码未发现历史数据导出为 Excel/CSV 的功能。
+
+已存在的下载/模板功能：
+
+- `/templates/spc-long.csv`：CSV长表模板静态文件。
+- `/templates/spc-wide.csv`：CSV宽表模板静态文件。
+- `/Upload?handler=Template`：生成 `spc-template.xlsx` 模板。
+- `/api/spc/tests/{id}/raw`：下载某次测试的原始上传数据。
+
+## 18. 数据库
+
+数据库类型：SQLite。
+
+默认数据库位置：
+
+```plaintext
+{程序目录}\App_Data\spc.db
+```
+
+如当前发布到 `C:\SPCStandard\`，默认位置为：
+
+```plaintext
+C:\SPCStandard\App_Data\spc.db
+```
+
+数据库使用 WAL：初始化时执行 `PRAGMA journal_mode=WAL;`，因此可能出现：
+
+```plaintext
+spc.db
+spc.db-wal
+spc.db-shm
+```
+
+主要业务表（EF实体）：
+
+| 实体/表 | 用途 |
+|---|---|
+| Customer | 客户资料 |
+| Site | 现场资料 |
+| Machine | 机台 |
+| MachineTestNest | 机台载台 |
+| TestNestTemperature | 载台温度 |
+| MachineTemperature | 旧/兼容机台温度配置 |
+| StandardPartBatch | 标准件批次 |
+| StandardPart | 标准件 |
+| StandardPartReplacement | 标准件替换记录 |
+| SpcTestItem | 测试项目 |
+| StandardPartRuleItem | 标准件规则项 |
+| SpcSettings | 全局SPC有效期 |
+| SpcTest | 测试主记录 |
+| SpcStandardPartTest | 标准件测试记录 |
+| SpcTestResult | 测试项目结果 |
+| MachineSpcStatus | 机台当前SPC状态 |
+| MachineTemperatureStatus | 载台/温度当前状态 |
+| TestUploadArtifact | 原始上传内容 |
+| AuditLog | 审计记录 |
+| XmlCollectionSettings | XML采集配置 |
+| XmlCollectionRecord | XML采集处理记录 |
+| AspNetUsers/AspNetRoles等 | Identity用户和角色表 |
+
+备份命令：
+
+```powershell
+.\SPCStandard.exe --backup
+```
+
+必须通过配置 `Maintenance:BackupPath` 指定备份目标路径。
+
+## 19. 日常维护
+
+建议维护项：
+
+- 查看服务是否运行。
+- 查看 Web 页面是否可访问。
+- 查看 `App_Data\logs` 日志。
+- 查看 `App_Data\spc.db` 及 WAL 文件大小。
+- 在“XML共享目录采集”页面查看最近扫描、最后成功、最后失败、LastError。
+- 定期执行数据库备份。
+- 检查共享目录 `Success` / `Failed` 文件数量。
+- 检查磁盘剩余空间。
+
+## 20. 故障排查
+
+### 20.1 网页打不开
+
+现象：浏览器无法访问。
+
+检查：
+
+1. 服务/进程是否运行。
+2. `appsettings.json` 的 `Hosting:Urls` 是否监听正确IP和端口。
+3. 端口是否被占用，例如 `5218`。
+4. 防火墙是否放行。
+5. 日志是否有 Kestrel 绑定异常。
+
+解决：停止占用端口的旧进程，或修改 `Hosting:Urls` 后重启。
+
+### 20.2 无法登录
+
+检查：
+
+1. 是否已完成首次 `/Setup`。
+2. 用户名密码是否正确。
+3. 是否因5次失败被锁定15分钟。
+4. Root可在用户管理中解锁其他账号。
+5. Root密码可通过 `--reset-root-password <userName> <newPassword>` 重置。
+
+### 20.3 测试机XML没有进入SPC
+
+检查：
+
+1. XML采集是否启用。
+2. UNC路径是否正确。
+3. 服务账号是否有读取、移动、创建子目录权限。
+4. XML是否位于共享目录顶层。
+5. XML扩展名是否为 `.xml`。
+6. 页面 LastError 和日志。
+
+### 20.4 XML文件一直积压
+
+检查：
+
+1. 文件是否仍被测试机占用。
+2. 大小/修改时间是否持续变化。
+3. 文件是否超过4MB。
+4. 是否可独占读取。
+5. Failed目录是否有失败归档。
+
+### 20.5 XML解析失败
+
+检查：
+
+1. 根元素是否 `Results`。
+2. `Lotnumber` 是否 `SPC`。
+3. `Teststation` 是否匹配机台名称。
+4. `Serialnumber` 是否匹配标准件名称。
+5. 是否存在唯一 `TestNest`。
+6. `Data Name` 是否匹配规则项目。
+7. `DataType` 是否 `Numeric`。
+8. `endDateTime` 是否合法。
+
+### 20.6 数据库连接失败
+
+检查：
+
+1. `App_Data` 是否可写。
+2. `spc.db` 是否存在并未损坏。
+3. 是否有待应用迁移。
+4. 日志是否提示“数据库未初始化或存在待应用迁移”。
+
+解决：备份后执行 `--migrate`。
+
+### 20.7 SPC数据不显示
+
+检查：是否已创建机台、载台温度、标准件、测试项目和规则；是否上传了匹配名称的数据。
+
+### 20.8 SPC计算异常
+
+检查规则上下限、温度、载台、标准件状态、测试项目名称是否精确匹配。代码判定仅为 `Lower <= Actual <= Upper`。
+
+### 20.9 图表没有数据
+
+检查 `/SpcChart` 是否选择了机台和监控项目，时间范围是否覆盖历史数据，项目是否有 `Actual` 值。
+
+### 20.10 系统运行越来越慢
+
+代码未实现自动清理历史数据。检查数据库大小、日志大小、XML归档文件数量和磁盘性能。【待确认】是否需要归档策略。
+
+### 20.11 磁盘空间不足
+
+检查发布目录、`App_Data\logs`、`App_Data\spc.db*`、共享目录 Success/Failed 文件。
+
+### 20.12 数据库损坏
+
+使用最近备份恢复。备份文件由 `--backup` 创建并执行 `PRAGMA integrity_check`。
+
+### 20.13 服务停止
+
+检查 Windows 服务状态、事件查看器、`App_Data\logs`，确认是否存在端口占用、数据库迁移未执行、共享目录异常等。
+
+### 20.14 客户网络断开
+
+浏览器无法刷新看板；XML共享目录不可访问时 LastError 会记录错误，恢复网络后下一轮扫描重试。
+
+### 20.15 测试机共享目录访问失败
+
+确认测试机写入权限、SPC服务账号读取/移动/创建目录权限、UNC路径、DNS/主机名解析。
+
+## 21. 日志说明
+
+日志目录默认：
+
+```plaintext
+App_Data\logs
+```
+
+日志文件名：
+
+```plaintext
+spc-yyyyMMdd.log
+```
+
+日志格式：
+
+```plaintext
+yyyy-MM-dd HH:mm:ss.fff zzz [LogLevel] Category: Message
+Exception...
+```
+
+示例格式：
+
+```plaintext
+2026-09-30 12:24:47.341 +08:00 [Error] SPCStandard.Services.XmlCollectionWorker: XML采集扫描失败，将在下一轮重试。
+```
+
+日志级别：代码中文件日志写入 `Information` 及以上级别。
+
+## 22. 备份与恢复
+
+### 22.1 数据库备份
+
+配置备份路径后执行：
+
+```powershell
+.\SPCStandard.exe --backup
+```
+
+配置方式示例（可用环境变量或配置文件）：
+
+```plaintext
+Maintenance:BackupPath = D:\Backup\spc-backup.db
+```
+
+### 22.2 配置备份
+
+备份：
+
+- `appsettings.json`
+- 任何外部生产配置【待确认】
+- Windows Service配置【待确认】
+- 发布目录中的 `App_Data\keys`
+
+### 22.3 SPC标准备份
+
+标准件、规则、用户、历史均在 SQLite 数据库中，因此数据库备份包含 SPC 标准。
+
+### 22.4 XML数据备份
+
+系统保存原始上传内容到数据库 `TestUploadArtifact`。共享目录中的 Success/Failed 归档文件是否长期保留由现场策略决定【待确认】。
+
+### 22.5 灾难恢复Checklist
+
+1. 安装 .NET 10。
+2. 部署相同或兼容版本 SPCStandard。
+3. 恢复 `appsettings.json`。
+4. 恢复 `App_Data\keys`。
+5. 恢复 `App_Data\spc.db`，必要时连同 `spc.db-wal`、`spc.db-shm` 一起处理；离线备份优先使用 `.db` 备份文件。
+6. 恢复 Windows Service。
+7. 检查 UNC共享目录权限。
+8. 启动服务。
+9. 登录验证看板、历史、XML采集状态。
+
+## 23. 系统升级
+
+```mermaid
+flowchart TD
+	A[通知停机窗口] --> B[停止服务]
+	B --> C[备份数据库]
+	C --> D[备份配置和旧程序]
+	D --> E[发布新版本]
+	E --> F[执行 --migrate]
+	F --> G[启动服务]
+	G --> H[验证登录/看板/上传/XML采集]
+	H --> I{验证通过?}
+	I -- 是 --> J[升级完成]
+	I -- 否 --> K[停止服务并回滚旧程序和数据库]
+```
+
+升级步骤：
+
+```powershell
+sc.exe stop "SPC Standard"
+.\SPCStandard.exe --backup
+# 部署新发布文件
+.\SPCStandard.exe --migrate
+sc.exe start "SPC Standard"
+```
+
+## 24. 客户现场部署拓扑
+
+```mermaid
+flowchart TD
+	subgraph Site[客户现场内网]
+		B1[浏览器: 管理员/工程师/操作员]
+		T1[Tester 01]
+		T2[Tester 02]
+		TN[Tester N]
+		UNC[UNC共享目录]
+		SPC[SPC服务器: SPCStandard.exe]
+		DB[(App_Data/spc.db)]
+		LOG[App_Data/logs]
+	end
+	T1 --> UNC
+	T2 --> UNC
+	TN --> UNC
+	SPC --> UNC
+	SPC --> DB
+	SPC --> LOG
+	B1 --> SPC
+```
+
+## 25. 用户操作流程
+
+普通操作员：
+
+```plaintext
+登录
+→ 查看“机台看板”
+→ 如需人工提交，进入“上传测试”
+→ 选择机台、载台、温度并上传CSV/XLSX
+→ 查看测试结果详情
+→ 查看“测试历史”或“SPC数据看板”
+→ 修改本人密码 / 退出
+```
+
+## 26. 管理员操作流程
+
+管理员/工程师：
+
+```plaintext
+登录
+→ 基础资料与标准件：创建机台、标准件、测试项目
+→ 标准件规则：配置温度、项目、上下限、有效期
+→ XML共享目录采集：配置UNC路径并启用
+→ 上传或等待XML测试数据
+→ 检查看板、历史、图表
+→ 查看审计和日志
+→ 定期备份数据库
+```
+
+Root 额外负责用户管理。
+
+## 27. 部署Checklist
+
+详见独立文件《SPC监控系统部署Checklist.md》。文档中包含服务器、网络、软件、数据验证、回滚检查项。
+
+## 28. 快速开始
+
+### 服务器部署
+
+```plaintext
+1. 安装 .NET 10 Runtime 或 Hosting Bundle
+2. dotnet publish 发布SPCStandard
+3. 复制到 C:\SPCStandard\ 或现场指定目录
+4. 修改 appsettings.json 中 Hosting:Urls / Api:Key / 日志目录等
+5. 执行 .\SPCStandard.exe 或注册 Windows Service
+6. 本机浏览器访问 http://localhost:5218/Setup
+7. 创建Root管理员和全局SPC有效期
+8. 登录系统
+```
+
+### 测试数据接入
+
+```plaintext
+Tester
+  ↓
+XML
+  ↓
+UNC Share Folder
+  ↓
+XmlCollectionWorker
+  ↓
+SQLite Database
+  ↓
+Web Dashboard
+```
+
+### 日常使用
+
+```plaintext
+登录
+→ 查看机台SPC
+→ 查看异常状态/NG项目
+→ 查询历史
+→ 查看趋势曲线
+→ 工程师维护规则和XML采集
+```

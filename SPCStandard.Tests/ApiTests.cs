@@ -1,0 +1,326 @@
+using System.Net;
+using System.Net.Http.Json;
+using System.Text.RegularExpressions;
+using Microsoft.AspNetCore.Hosting;
+using Microsoft.AspNetCore.Identity;
+using Microsoft.AspNetCore.Mvc.Testing;
+using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Infrastructure;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.DependencyInjection.Extensions;
+using SPCStandard.Data;
+using SPCStandard.Models;
+using SPCStandard.Services;
+
+namespace SPCStandard.Tests;
+
+public class ApiFactory : WebApplicationFactory<Program>
+{
+    private readonly string path = Path.Combine(Path.GetTempPath(), $"spc-tests-{Guid.NewGuid():N}.db");
+    protected override void ConfigureWebHost(IWebHostBuilder builder)
+    {
+        builder.UseEnvironment("Development");
+        builder.ConfigureServices(services =>
+        {
+            services.RemoveAll<DbContextOptions<SpcDbContext>>();
+            services.RemoveAll<IDbContextOptionsConfiguration<SpcDbContext>>();
+            services.AddDbContext<SpcDbContext>(o => o.UseSqlite($"Data Source={path};Foreign Keys=True;Pooling=False"));
+            using var db = new SpcDbContext(new DbContextOptionsBuilder<SpcDbContext>().UseSqlite($"Data Source={path};Pooling=False").Options);
+            db.Database.Migrate();
+        });
+    }
+    protected override void Dispose(bool disposing)
+    {
+        base.Dispose(disposing);
+        if (disposing) foreach (var suffix in new[] { "", "-wal", "-shm" }) if (System.IO.File.Exists(path + suffix)) System.IO.File.Delete(path + suffix);
+    }
+}
+
+public class ApiTests : IAsyncLifetime
+{
+    private readonly ApiFactory factory = new();
+    private HttpClient client = null!;
+    private const string Password = "Only_For_Tests!123";
+    public async Task InitializeAsync()
+    {
+        client = factory.CreateClient(new WebApplicationFactoryClientOptions { BaseAddress = new Uri("https://localhost"), AllowAutoRedirect = false });
+        await using var scope = factory.Services.CreateAsyncScope();
+        var roles = scope.ServiceProvider.GetRequiredService<RoleManager<IdentityRole>>();
+        var users = scope.ServiceProvider.GetRequiredService<UserManager<IdentityUser>>();
+        foreach (var role in new[] { "Root", "Engineer", "Operator" })
+        {
+            if (!await roles.RoleExistsAsync(role)) Assert.True((await roles.CreateAsync(new IdentityRole(role))).Succeeded);
+            var user = new IdentityUser(role.ToLowerInvariant());
+            Assert.True((await users.CreateAsync(user, Password)).Succeeded); Assert.True((await users.AddToRoleAsync(user, role)).Succeeded);
+        }
+        var db = scope.ServiceProvider.GetRequiredService<SpcDbContext>();
+        db.Settings.Add(new SpcSettings { ValidityMinutes = 60 });
+        var customer = new Customer { Code = "C", Name = "Client" }; var site = new Site { Code = "S", Name = "Site", Customer = customer };
+        db.Machines.Add(new Machine { Code = "M001", Name = "Machine", Site = site, TestNests = [new MachineTestNest { Name = "LeftA", Temperatures = [new TestNestTemperature { Temperature = 25 }] }] });
+        var part = new StandardPart { Code = "STD-001", Name = "Part", Batch = new StandardPartBatch { Code = "B", Name = "Batch" } };
+        var item = new SpcTestItem { Code = "ITH", Name = "Current", Unit = "mA" };
+        db.Parts.Add(part); db.TestItems.Add(item);
+        await db.SaveChangesAsync();
+        var rules = scope.ServiceProvider.GetRequiredService<RuleService>();
+        await rules.SaveItemAsync(part.Id, item.Id, 1, 2, null, "engineer");
+    }
+    private static string Token(string html)
+    {
+        var match = Regex.Match(html, "name=\"__RequestVerificationToken\"[^>]*value=\"([^\"]+)\"");
+        Assert.True(match.Success, "页面缺少防伪令牌"); return WebUtility.HtmlDecode(match.Groups[1].Value);
+    }
+    private async Task Login(string user)
+    {
+        var page = await client.GetStringAsync("/Account/Login");
+        var response = await client.PostAsync("/Account/Login", new FormUrlEncodedContent(new Dictionary<string, string> { ["UserName"] = user, ["Password"] = Password, ["__RequestVerificationToken"] = Token(page) }));
+        Assert.Equal(HttpStatusCode.Redirect, response.StatusCode);
+    }
+    [Fact] public async Task AnonymousApiAndRawAreProtected()
+    {
+        Assert.Equal(HttpStatusCode.Unauthorized, (await client.GetAsync("/api/machines/1/spc-status")).StatusCode);
+        Assert.Equal(HttpStatusCode.Unauthorized, (await client.GetAsync("/api/spc/tests/1/raw")).StatusCode);
+    }
+    [Fact] public async Task OperatorCannotManageUsersOrWriteRules()
+    {
+        await Login("operator");
+        var users = await client.GetAsync("/Users"); Assert.Equal(HttpStatusCode.Redirect, users.StatusCode);
+        var token = Token(await client.GetStringAsync("/Upload"));
+        var response = await client.PostAsync("/Rules?handler=Settings", new FormUrlEncodedContent(new Dictionary<string, string> { ["minutes"] = "120", ["__RequestVerificationToken"] = token }));
+        Assert.Equal(HttpStatusCode.Redirect, response.StatusCode);
+        Assert.Contains("Denied", response.Headers.Location!.ToString());
+    }
+    [Fact] public async Task JsonWriteRequiresAntiforgeryAndReturnsValidationProblem()
+    {
+        await Login("operator");
+        var body = new { machineName = "Machine", requestId = "test", standardParts = Array.Empty<object>() };
+        Assert.Equal(HttpStatusCode.BadRequest, (await client.PostAsJsonAsync("/api/spc/tests", body)).StatusCode);
+        client.DefaultRequestHeaders.Add("X-CSRF-TOKEN", Token(await client.GetStringAsync("/Upload")));
+        var response = await client.PostAsJsonAsync("/api/spc/tests", body);
+        Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode); Assert.Contains("problem+json", response.Content.Headers.ContentType!.MediaType);
+    }
+    [Fact] public async Task AllPagesRenderForRoot()
+    {
+        await Login("root");
+        foreach (var path in new[] { "/", "/Assets", "/Rules", "/Upload", "/History", "/Users", "/Audit", "/XmlCollection" })
+        { var response = await client.GetAsync(path); Assert.Equal(HttpStatusCode.OK, response.StatusCode); }
+        Assert.Equal(HttpStatusCode.OK, (await client.GetAsync("/Upload?handler=Template")).StatusCode);
+    }
+    [Fact] public async Task AuthenticatedJsonCreatesHistoryAndRawWithIdempotency()
+    {
+        await Login("operator");
+        client.DefaultRequestHeaders.Add("X-CSRF-TOKEN", Token(await client.GetStringAsync("/Upload")));
+        var body = new { machineName = "Machine", requestId = "positive", testedAt = "2025-12-01T00:00:00+08:00", standardParts = new[] { new { partName = "Part", testNest = "LeftA", results = new[] { new { itemName = "Current", value = 1.5m } } } } };
+        var response = await client.PostAsJsonAsync("/api/spc/tests", body); Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        var json = await response.Content.ReadFromJsonAsync<System.Text.Json.JsonElement>();
+        Assert.Equal("Pass", json.GetProperty("result").GetString());
+        Assert.Equal("Machine", json.GetProperty("machineName").GetString()); Assert.False(json.TryGetProperty("machineCode", out _));
+        Assert.Equal("Part", json.GetProperty("parts")[0].GetProperty("partName").GetString());
+        Assert.False(json.GetProperty("parts")[0].TryGetProperty("ruleVersionId", out _));
+        Assert.Equal("Current", json.GetProperty("parts")[0].GetProperty("items")[0].GetProperty("name").GetString());
+        var id = json.GetProperty("id").GetInt64();
+        Assert.EndsWith("Z", json.GetProperty("receivedAt").GetString());
+        var replay = await client.PostAsJsonAsync("/api/spc/tests", body);
+        Assert.Equal(id, (await replay.Content.ReadFromJsonAsync<System.Text.Json.JsonElement>()).GetProperty("id").GetInt64());
+        Assert.Equal(HttpStatusCode.OK, (await client.GetAsync($"/Test?id={id}")).StatusCode);
+        Assert.Contains("positive", await client.GetStringAsync($"/api/spc/tests/{id}/raw"));
+    }
+    [Fact] public async Task BrowserFileUploadCreatesResultAndSanitizesFilename()
+    {
+        await Login("operator");
+        using var form = new MultipartFormDataContent();
+        form.Add(new StringContent(Token(await client.GetStringAsync("/Upload"))), "__RequestVerificationToken");
+        form.Add(new StringContent("Machine"), "MachineName"); form.Add(new StringContent("browser"), "RequestId"); form.Add(new StringContent("LeftA"), "TestNest");
+        form.Add(new ByteArrayContent(System.Text.Encoding.UTF8.GetBytes("MachineName,PartName,Current\nMachine,Part,1.5")), "DataFile", "../../capture.csv");
+        var response = await client.PostAsync("/Upload", form); Assert.Equal(HttpStatusCode.Redirect, response.StatusCode);
+        var detail = await client.GetStringAsync(response.Headers.Location); Assert.Contains("Pass", detail);
+        var raw = await client.GetAsync("/api/spc/tests/1/raw"); Assert.Equal("capture.csv", raw.Content.Headers.ContentDisposition!.FileName!.Trim('"'));
+    }
+    [Fact] public async Task InvalidTimestampAndMissingLimitsAreRejected()
+    {
+        await Login("root");
+        var token = Token(await client.GetStringAsync("/Upload")); client.DefaultRequestHeaders.Add("X-CSRF-TOKEN", token);
+        var body = new { machineName = "Machine", requestId = "badtime", testedAt = "2026-01-01T08:00:00", standardParts = Array.Empty<object>() };
+        Assert.Equal(HttpStatusCode.BadRequest, (await client.PostAsJsonAsync("/api/spc/tests", body)).StatusCode);
+        var response = await client.PostAsync("/Rules?handler=Item", new FormUrlEncodedContent(new Dictionary<string, string> { ["PartId"] = "1", ["itemId"] = "1", ["__RequestVerificationToken"] = token }));
+        Assert.Contains("上下限", WebUtility.HtmlDecode(await response.Content.ReadAsStringAsync()));
+    }
+    [Fact] public async Task AssetsPageCreatesByNameAndDoesNotShowLegacyCodes()
+    {
+        await Login("engineer");
+        var html = await client.GetStringAsync("/Assets");
+        Assert.DoesNotContain("name=\"code\"", html); Assert.DoesNotContain("M001", html); Assert.DoesNotContain("STD-001", html);
+        var response = await client.PostAsync("/Assets", new FormUrlEncodedContent(new Dictionary<string, string>
+        { ["kind"] = "Machine", ["name"] = "新机台", ["temperatures"] = "25", ["__RequestVerificationToken"] = Token(html) }));
+        Assert.Equal(HttpStatusCode.Redirect, response.StatusCode);
+        await using var scope = factory.Services.CreateAsyncScope();
+        Assert.True(await scope.ServiceProvider.GetRequiredService<SpcDbContext>().Machines.AnyAsync(x => x.Name == "新机台"));
+    }
+
+    [Fact] public async Task StatusCanBeQueriedByNameAndDoesNotReturnCode()
+    {
+        await Login("operator");
+        var response = await client.GetAsync("/api/machines/by-name/spc-status?name=Machine");
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        var json = await response.Content.ReadFromJsonAsync<System.Text.Json.JsonElement>();
+        Assert.Equal("Machine", json.GetProperty("name").GetString()); Assert.False(json.TryGetProperty("code", out _));
+        Assert.Equal(HttpStatusCode.NotFound, (await client.GetAsync("/api/machines/by-name/spc-status?name=M001")).StatusCode);
+    }
+
+    [Fact] public async Task StatusCanBeQueriedByNameWithApiKey()
+    {
+        using var apiClient = factory.CreateClient(new WebApplicationFactoryClientOptions { BaseAddress = new Uri("https://localhost"), AllowAutoRedirect = false });
+        apiClient.DefaultRequestHeaders.Add(ApiKeyAuthentication.HeaderName, "SPCStandard-Test-Key-ChangeMe");
+        var response = await apiClient.GetAsync("/api/machines/by-name/spc-status?name=Machine");
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        var json = await response.Content.ReadFromJsonAsync<System.Text.Json.JsonElement>();
+        Assert.Equal("Machine", json.GetProperty("name").GetString()); Assert.False(json.TryGetProperty("code", out _));
+    }
+
+    [Fact] public async Task JsonRejectsLegacyCodeFields()
+    {
+        await Login("operator"); client.DefaultRequestHeaders.Add("X-CSRF-TOKEN", Token(await client.GetStringAsync("/Upload")));
+        var old = new { machineCode = "M001", requestId = "legacy", standardParts = new[] { new { partNumber = "STD-001", results = new[] { new { itemCode = "ITH", value = 1.5m } } } } };
+        Assert.Equal(HttpStatusCode.BadRequest, (await client.PostAsJsonAsync("/api/spc/tests", old)).StatusCode);
+        await using var scope = factory.Services.CreateAsyncScope(); Assert.Equal(0, await scope.ServiceProvider.GetRequiredService<SpcDbContext>().Tests.CountAsync());
+    }
+
+    [Theory]
+    [InlineData("/Assets?handler=Item")]
+    [InlineData("/Rules?handler=Remove")]
+    public async Task OperatorCannotRemoveMonitoringItems(string path)
+    {
+        await Login("operator");
+        var token = Token(await client.GetStringAsync("/Upload"));
+        var response = await client.PostAsync(path, new FormUrlEncodedContent(new Dictionary<string, string>
+        { ["id"] = "1", ["active"] = "false", ["PartId"] = "1", ["itemId"] = "1", ["__RequestVerificationToken"] = token }));
+        Assert.Equal(HttpStatusCode.Redirect, response.StatusCode); Assert.Contains("Denied", response.Headers.Location!.ToString());
+        await using var scope = factory.Services.CreateAsyncScope(); var db = scope.ServiceProvider.GetRequiredService<SpcDbContext>();
+        Assert.True((await db.TestItems.FindAsync(1))!.IsActive); Assert.Equal(1, await db.RuleItems.CountAsync());
+    }
+
+    [Fact] public async Task EngineerCanGloballyRemoveWithAntiforgeryAndSeeNoMonitoringItems()
+    {
+        await Login("engineer");
+        var fields = new Dictionary<string, string> { ["id"] = "1", ["active"] = "false" };
+        Assert.Equal(HttpStatusCode.BadRequest, (await client.PostAsync("/Assets?handler=Item", new FormUrlEncodedContent(fields))).StatusCode);
+        fields["__RequestVerificationToken"] = Token(await client.GetStringAsync("/Assets"));
+        Assert.Equal(HttpStatusCode.Redirect, (await client.PostAsync("/Assets?handler=Item", new FormUrlEncodedContent(fields))).StatusCode);
+        Assert.Contains("监控暂停", WebUtility.HtmlDecode(await client.GetStringAsync("/Rules?PartId=1")));
+        await using var scope = factory.Services.CreateAsyncScope(); var db = scope.ServiceProvider.GetRequiredService<SpcDbContext>();
+        Assert.False((await db.TestItems.FindAsync(1))!.IsActive); Assert.Equal(0, await db.RuleItems.CountAsync());
+    }
+
+    [Fact] public async Task NameBasedMultipartApiAcceptsChineseNames()
+    {
+        await Login("operator");
+        await using (var scope = factory.Services.CreateAsyncScope())
+        {
+            var assets = scope.ServiceProvider.GetRequiredService<AssetService>();
+            await assets.EditAsync("Machine:1", "中文机台", "", "engineer");
+            await assets.EditAsync("Part:1", "中文标准件", "", "engineer");
+            await assets.EditAsync("Item:1", "中文项目", "mA", "engineer");
+        }
+        using var form = new MultipartFormDataContent();
+        form.Add(new StringContent(Token(await client.GetStringAsync("/Upload"))), "__RequestVerificationToken");
+        form.Add(new StringContent("中文机台"), "machineName"); form.Add(new StringContent("multipart-names"), "requestId"); form.Add(new StringContent("LeftA"), "testNest");
+        form.Add(new ByteArrayContent(System.Text.Encoding.UTF8.GetBytes("MachineName,PartName,ItemName,Value\n中文机台,中文标准件,中文项目,1.5")), "file", "names.csv");
+        var response = await client.PostAsync("/api/spc/tests/upload", form); Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        var json = await response.Content.ReadFromJsonAsync<System.Text.Json.JsonElement>();
+        Assert.Equal("中文机台", json.GetProperty("machineName").GetString()); Assert.Equal("Pass", json.GetProperty("result").GetString());
+    }
+
+    [Fact] public async Task RulesPageSavesImmediatelyAndKeepsSelectedPart()
+    {
+        await Login("engineer");
+        var html = await client.GetStringAsync("/Rules?PartId=1");
+        var decoded = WebUtility.HtmlDecode(html);
+        Assert.DoesNotContain("草稿", decoded); Assert.DoesNotContain("发布", decoded); Assert.DoesNotContain("版本", decoded);
+        var fields = new Dictionary<string, string> { ["PartId"] = "1", ["itemId"] = "1", ["lower"] = "3", ["upper"] = "4", ["target"] = "3.5" };
+        Assert.Equal(HttpStatusCode.BadRequest, (await client.PostAsync("/Rules?handler=Item", new FormUrlEncodedContent(fields))).StatusCode);
+        fields["__RequestVerificationToken"] = Token(html);
+        var response = await client.PostAsync("/Rules?handler=Item", new FormUrlEncodedContent(fields));
+        Assert.Equal(HttpStatusCode.Redirect, response.StatusCode); Assert.Contains("PartId=1", response.Headers.Location!.OriginalString);
+        client.DefaultRequestHeaders.Add("X-CSRF-TOKEN", fields["__RequestVerificationToken"]);
+        var input = new { machineName = "Machine", requestId = "immediate", standardParts = new[] { new { partName = "Part", testNest = "LeftA", results = new[] { new { itemName = "Current", value = 3.5m } } } } };
+        var test = await client.PostAsJsonAsync("/api/spc/tests", input);
+        Assert.Equal(HttpStatusCode.OK, test.StatusCode);
+        Assert.Equal("Pass", (await test.Content.ReadFromJsonAsync<System.Text.Json.JsonElement>()).GetProperty("result").GetString());
+        var removed = await client.PostAsync("/Rules?handler=Remove", new FormUrlEncodedContent(fields));
+        Assert.Equal(HttpStatusCode.Redirect, removed.StatusCode);
+        await using var scope = factory.Services.CreateAsyncScope(); Assert.Empty(await scope.ServiceProvider.GetRequiredService<SpcDbContext>().RuleItems.ToListAsync());
+    }
+    [Fact] public async Task EngineerConfiguresTemperaturesAndJsonReportsPartialProgress()
+    {
+        await Login("engineer");
+        var token = Token(await client.GetStringAsync("/Assets"));
+        var fields = new Dictionary<string, string> { ["machineId"] = "1", ["nestId"] = "1", ["name"] = "LeftA", ["enabled"] = "true", ["added"] = "25,50" };
+        Assert.Equal(HttpStatusCode.BadRequest, (await client.PostAsync("/Assets?handler=TestNest", new FormUrlEncodedContent(fields))).StatusCode);
+        fields["__RequestVerificationToken"] = token;
+        Assert.Equal(HttpStatusCode.Redirect, (await client.PostAsync("/Assets?handler=TestNest", new FormUrlEncodedContent(fields))).StatusCode);
+        var rule = new Dictionary<string, string> { ["PartId"] = "1", ["Temperature"] = "50", ["itemId"] = "1", ["lower"] = "1", ["upper"] = "2", ["__RequestVerificationToken"] = token };
+        var save = await client.PostAsync("/Rules?handler=Item", new FormUrlEncodedContent(rule));
+        Assert.Equal(HttpStatusCode.Redirect, save.StatusCode); Assert.Contains("Temperature=50", save.Headers.Location!.OriginalString);
+        client.DefaultRequestHeaders.Add("X-CSRF-TOKEN", token);
+        foreach (var temperature in new[] { 25, 50 })
+        {
+            var upload = await client.PostAsJsonAsync("/api/spc/tests", new { machineName = "Machine", requestId = $"temp-{temperature}", standardParts = new[] { new { partName = "Part", testNest = "LeftA", temperature, results = new[] { new { itemName = "Current", value = 1.5m } } } } });
+            Assert.Equal(HttpStatusCode.OK, upload.StatusCode);
+            var detail = await upload.Content.ReadFromJsonAsync<System.Text.Json.JsonElement>();
+            Assert.Equal(temperature, detail.GetProperty("parts")[0].GetProperty("temperature").GetDecimal());
+            var states = await client.GetFromJsonAsync<System.Text.Json.JsonElement>("/api/machines/spc-status");
+            Assert.Equal(temperature == 25 ? "NotTested" : "Pass", states[0].GetProperty("status").GetString());
+            Assert.Equal(2, states[0].GetProperty("temperatures").GetArrayLength());
+        }
+    }
+    [Fact] public async Task OperatorCannotChangeRequiredTemperatures()
+    {
+        await Login("operator");
+        var fields = new Dictionary<string, string> { ["id"] = "1", ["temperatures"] = "50", ["__RequestVerificationToken"] = Token(await client.GetStringAsync("/Upload")) };
+        var response = await client.PostAsync("/Assets?handler=Temperatures", new FormUrlEncodedContent(fields));
+        Assert.Equal(HttpStatusCode.Redirect, response.StatusCode); Assert.Contains("Denied", response.Headers.Location!.OriginalString);
+    }
+    [Fact] public async Task CreateAndEditMachineWithNumericTemperaturesUsesAntiforgeryAndDropdowns()
+    {
+        await Login("engineer");
+        var token = Token(await client.GetStringAsync("/Assets"));
+        var fields = new Dictionary<string, string> { ["kind"] = "Machine", ["name"] = "NumericMachine", ["parentId"] = "1", ["detail"] = "Line", ["temperatures"] = "25,50,70,85" };
+        Assert.Equal(HttpStatusCode.BadRequest, (await client.PostAsync("/Assets", new FormUrlEncodedContent(fields))).StatusCode);
+        fields["__RequestVerificationToken"] = token;
+        Assert.Equal(HttpStatusCode.Redirect, (await client.PostAsync("/Assets", new FormUrlEncodedContent(fields))).StatusCode);
+        var rulePage = WebUtility.HtmlDecode(await client.GetStringAsync("/Rules?PartId=1&Temperature=85"));
+        Assert.Contains("name=\"Temperature\"", rulePage); Assert.Contains("85", rulePage); Assert.DoesNotContain("ConditionName",rulePage);
+        var rule = new Dictionary<string, string> { ["PartId"] = "1", ["Temperature"] = "85", ["itemId"] = "1", ["lower"] = "1", ["upper"] = "2", ["__RequestVerificationToken"] = token };
+        Assert.Equal(HttpStatusCode.Redirect, (await client.PostAsync("/Rules?handler=Item", new FormUrlEncodedContent(rule))).StatusCode);
+        client.DefaultRequestHeaders.Add("X-CSRF-TOKEN", token);
+        var upload = await client.PostAsJsonAsync("/api/spc/tests", new { machineName = "NumericMachine", requestId = "numeric-json", standardParts = new[] { new { partName = "Part", testNest = "LeftA", temperature = 85, results = new[] { new { itemName = "Current", value = 1.5m } } } } });
+        Assert.Equal(HttpStatusCode.OK, upload.StatusCode);
+        Assert.Equal(85, (await upload.Content.ReadFromJsonAsync<System.Text.Json.JsonElement>()).GetProperty("parts")[0].GetProperty("temperature").GetDecimal());
+        var edit = new Dictionary<string, string> { ["id"] = "2", ["name"] = "NumericMachine", ["siteId"] = "1", ["line"] = "Updated", ["active"] = "true", ["__RequestVerificationToken"] = token };
+        Assert.Equal(HttpStatusCode.Redirect, (await client.PostAsync("/Assets?handler=EditMachine", new FormUrlEncodedContent(edit))).StatusCode);
+        var state = await client.GetFromJsonAsync<System.Text.Json.JsonElement>("/api/machines/2/spc-status");
+        Assert.Equal("NotTested", state.GetProperty("status").GetString());
+        Assert.Equal(16, state.GetProperty("temperatures").GetArrayLength());
+    }
+    [Fact] public async Task OperatorCannotEditMachineConditions()
+    {
+        await Login("operator");
+        var fields = new Dictionary<string, string> { ["id"] = "1", ["name"] = "Machine", ["siteId"] = "1", ["active"] = "true", ["__RequestVerificationToken"] = Token(await client.GetStringAsync("/Upload")) };
+        var response = await client.PostAsync("/Assets?handler=EditMachine", new FormUrlEncodedContent(fields));
+        Assert.Equal(HttpStatusCode.Redirect, response.StatusCode); Assert.Contains("Denied", response.Headers.Location!.OriginalString);
+    }
+    [Fact] public async Task XmlCollectionSettingsRequireEngineerAndAntiforgery()
+    {
+        await Login("operator");
+        var denied = await client.GetAsync("/XmlCollection");
+        Assert.Equal(HttpStatusCode.Redirect, denied.StatusCode); Assert.Contains("Denied", denied.Headers.Location!.OriginalString);
+        await Login("engineer");
+        var fields = new Dictionary<string, string> { ["DirectoryPath"] = @"\\server\share\spc", ["IsEnabled"] = "false" };
+        Assert.Equal(HttpStatusCode.BadRequest, (await client.PostAsync("/XmlCollection", new FormUrlEncodedContent(fields))).StatusCode);
+        fields["__RequestVerificationToken"] = Token(await client.GetStringAsync("/XmlCollection"));
+        Assert.Equal(HttpStatusCode.Redirect, (await client.PostAsync("/XmlCollection", new FormUrlEncodedContent(fields))).StatusCode);
+        await using var scope = factory.Services.CreateAsyncScope();
+        var saved = await scope.ServiceProvider.GetRequiredService<SpcDbContext>().XmlCollectionSettings.SingleAsync();
+        Assert.Equal(@"\\server\share\spc", saved.DirectoryPath); Assert.False(saved.IsEnabled);
+    }
+    public Task DisposeAsync() { client.Dispose(); factory.Dispose(); return Task.CompletedTask; }
+}

@@ -1,0 +1,6 @@
+@page
+@model SPCStandard.Pages.Account.LoginModel
+@{ ViewData["Title"] = UiText.Text("登录", "Sign In"); }
+@if (TempData["SetupMessage"] is string message) { <div class="alert alert-success" role="status">@message</div> }
+<form method="post" class="card p-4"><div asp-validation-summary="All"></div><label asp-for="UserName">@UiText.Text("用户名", "Username")</label><input class="form-control" asp-for="UserName" autocomplete="username" /><label asp-for="Password">@UiText.Text("密码", "Password")</label><input class="form-control" asp-for="Password" autocomplete="current-password" /><button class="btn btn-primary">@UiText.Text("登录", "Sign In")</button></form>
+<p>@UiText.Text("系统不提供默认账号或公开注册。首次运行时，请在服务器本机访问网站，按首次设置引导创建管理员；完成后使用该账号登录。", "There is no default account or public registration. On first run, open the site on the server, complete setup to create an administrator, then sign in.")</p>

@@ -1,0 +1,5 @@
+<Solution>
+  <Project Path="SPCStandard.Tests/SPCStandard.Tests.csproj" />
+  <Project Path="SPCStandard/SPCStandard.csproj" />
+  <Project Path="SPC_Test/SPC_Test.csproj" Id="b98a66f4-cbaa-4f16-acfe-351e49b0ec85" />
+</Solution>
