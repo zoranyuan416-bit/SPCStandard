@@ -66,7 +66,7 @@
         </div>
         <details class="pd-guide">
             <summary>@UiText.Text("规则说明与时间轴", "Rules and time axis")</summary>
-            <p>@UiText.Text("CL 为中心线，UCL / LCL 为控制上、下限；σ、±1σ、±2σ、版本、生效期和来源只显示服务端明确提供的值。RuleItem 来源直接使用服务端权威控制限。不同控制线 segment 独立绘制，页面不会从其他数值推导控制线。单笔测试的规格限和规格判定请在复核明细中查看。", "CL is the center line and UCL / LCL are the control limits. Sigma, ±1σ, ±2σ, version, effective period and source are shown only when supplied by the server. RuleItem lines use the server-authoritative limits directly. Control-line segments are drawn independently and the page never derives lines from other values. Review each test for specification limits and results.")</p>
+            <p>@UiText.Text("CL 为中心线，UCL / LCL 为控制上、下限；σ、±1σ 仅显示服务端明确提供的值。RuleItem 来源直接使用服务端权威控制限。不同控制线分段独立绘制，页面不会从其他数值推导控制线。单笔测试的规格限和规格判定请在复核明细中查看。", "CL is the center line and UCL / LCL are the control limits. Sigma and ±1σ are shown only when supplied by the server. RuleItem lines use the server-authoritative limits directly. Control-line segments are drawn independently and the page never derives lines from other values. Review each test for specification limits and results.")</p>
             <p>@UiText.Text("Rule 1 / 3 / 8、PTS、有效数和总体状态是服务端按组返回的结果。未配置、未计算、数据不足、限值无效或缺少判定均不能显示为通过；“—”表示没有可用结果。", "Rule 1 / 3 / 8, PTS, valid counts and overall status come from the server for each group. Unconfigured, uncalculated, insufficient, invalid or missing outcomes cannot be shown as pass; a dash means no result is available.")</p>
             <p>@UiText.Text("Rule 1 为单点严格超出 ±3σ；Rule 3 为连续 6 个有效点严格单调；Rule 8 要求连续 8 个有效点严格位于 ±1σ 区间外，同侧点也计入。连续性由服务端计算，页面只展示当前月份范围内的点和命中。", "Rule 1 is a single point strictly beyond ±3σ. Rule 3 is six strictly monotonic consecutive valid points. Rule 8 requires eight consecutive valid points strictly outside the ±1σ band; points on the same side also count. The service calculates continuity; the page displays points and hits within the selected month.")</p>
             <p>@UiText.Text("横轴固定覆盖所选站点时区自然月 1 日至真实月末，按实际时间定位点位；空白日期保留轴位置但不造值。优先采用测试时间，缺失时采用接收时间。缺值或标准件、SN 变化处断线；同一时刻的记录可用图下的前后按钮逐笔查看。", "The axis covers the selected site-time-zone month from day 1 through its real last day and positions points by actual time; blank dates keep their axis positions without invented values. Receipt time is used when test time is missing. Missing values and changes of part or SN break the line. Use the arrows below the plot to inspect records sharing a timestamp.")</p>
@@ -87,17 +87,9 @@
             </header>
             <table class="pd-limits">
                 <caption class="visually-hidden">@UiText.Text("参数和控制限", "Parameter and control limits")</caption>
-                <thead><tr><th scope="col">Parameter</th><th scope="col">UCL X</th><th scope="col">CL X</th><th scope="col">LCL X</th><th scope="col">σ X</th><th scope="col">Upper 1σ X</th><th scope="col">Lower 1σ X</th><th scope="col">Upper 2σ X</th><th scope="col">Lower 2σ X</th></tr></thead>
-                <tbody><tr><th scope="row"></th><td></td><td></td><td></td><td></td><td></td><td></td><td></td><td></td></tr></tbody>
+                <thead><tr><th scope="col">Parameter</th><th scope="col">UCL X</th><th scope="col">CL X</th><th scope="col">LCL X</th><th scope="col">σ X</th><th scope="col">Upper 1σ X</th><th scope="col">Lower 1σ X</th></tr></thead>
+                <tbody><tr><th scope="row"></th><td></td><td></td><td></td><td></td><td></td><td></td></tr></tbody>
             </table>
-            <div class="pd-chart-title"><h3>X Control Chart</h3><span class="pd-baseline"></span></div>
-            <dl class="pd-control-meta">
-                <div><dt>@UiText.Text("版本", "Version")</dt><dd data-field="version"></dd></div>
-                <div><dt>@UiText.Text("生效期", "Effective period")</dt><dd data-field="effective"></dd></div>
-                <div><dt>@UiText.Text("来源", "Source")</dt><dd data-field="source"></dd></div>
-                <div><dt>@UiText.Text("matchKey", "matchKey")</dt><dd data-field="matchKey"></dd></div>
-            </dl>
-            <ol class="pd-segments" aria-label="@UiText.Text("控制线分段", "Control-line segments")"></ol>
             <div class="pd-legend"></div>
             <div class="pd-plot"></div>
             <div class="pd-inspect">
@@ -107,25 +99,32 @@
             </div>
             <a class="pd-point-details" hidden>@UiText.Text("打开当前点的测试详情", "Open selected point's test details")</a>
             <dl class="pd-rules">
-                <div data-rule="rule1"><dt><span>Rule 1</span><small class="pd-rule-condition"></small><small class="pd-rule-coverage"></small></dt><dd><span class="pd-rule-status"></span><ul class="pd-rule-hits"></ul></dd></div>
-                <div data-rule="rule3"><dt><span>Rule 3</span><small class="pd-rule-condition"></small><small class="pd-rule-coverage"></small></dt><dd><span class="pd-rule-status"></span><ul class="pd-rule-hits"></ul></dd></div>
-                <div data-rule="rule8"><dt><span>Rule 8</span><small class="pd-rule-condition"></small><small class="pd-rule-coverage"></small></dt><dd><span class="pd-rule-status"></span><ul class="pd-rule-hits"></ul></dd></div>
-                <div data-rule="pts"><dt>PTS</dt><dd><span class="pd-rule-status"></span></dd></div>
-                <div data-rule="status"><dt>Status</dt><dd><span class="pd-rule-status"></span></dd></div>
-            </dl>
-            <section class="pd-rule-overview" aria-label="@UiText.Text("规则概要", "Rule summary")" hidden>
-                <h3>@UiText.Text("规则命中和计算条件", "Rule hits and calculation conditions")</h3>
-                <ul class="pd-rule-overview-list"></ul>
-                <p class="pd-rule-overall"></p>
-            </section>
-            <dl class="pd-pts-info">
-                <div><dt>@UiText.Text("PTS 当日原始序位", "PTS original daily ordinal")</dt><dd data-field="sequence"></dd></div>
+                <div data-rule="rule1"><dt>Rule 1</dt><dd class="pd-rule-status"></dd></div>
+                <div data-rule="rule3"><dt>Rule 3</dt><dd class="pd-rule-status"></dd></div>
+                <div data-rule="rule8"><dt>Rule 8</dt><dd class="pd-rule-status"></dd></div>
+                <div data-rule="status"><dt>@UiText.Text("总体状态", "Overall status")</dt><dd class="pd-rule-status"></dd></div>
+                <div data-rule="pts"><dt title="@UiText.Text("当日原始序位", "Original daily ordinal")">PTS</dt><dd class="pd-rule-status"></dd></div>
                 <div><dt>@UiText.Text("有效日点数", "Valid day points")</dt><dd data-field="validPointCount"></dd></div>
-                <div><dt>@UiText.Text("PTS 来源", "PTS source")</dt><dd data-field="source"></dd></div>
-                <div><dt>@UiText.Text("最后有效点", "Last valid point")</dt><dd data-field="lastPoint"></dd></div>
-                <div><dt>@UiText.Text("占位", "Placeholder")</dt><dd data-field="placeholder"></dd></div>
             </dl>
-            <p class="pd-note" hidden></p>
+            <details class="pd-card-details">
+                <summary>@UiText.Text("控制限与规则详情", "Control limits and rule details")</summary>
+                <p class="pd-baseline"></p>
+                <dl class="pd-control-meta">
+                    <div><dt>@UiText.Text("版本", "Version")</dt><dd data-field="version"></dd></div>
+                    <div><dt>@UiText.Text("生效期", "Effective period")</dt><dd data-field="effective"></dd></div>
+                    <div><dt>@UiText.Text("来源", "Source")</dt><dd data-field="source"></dd></div>
+                    <div><dt>matchKey</dt><dd data-field="matchKey"></dd></div>
+                </dl>
+                <ol class="pd-segments" aria-label="@UiText.Text("控制线分段", "Control-line segments")"></ol>
+                <dl class="pd-card-rules pd-rule-details"></dl>
+                <p class="pd-rule-overall"></p>
+                <dl class="pd-pts-info">
+                    <div><dt>@UiText.Text("PTS 来源", "PTS source")</dt><dd data-field="source"></dd></div>
+                    <div><dt>@UiText.Text("最后有效点", "Last valid point")</dt><dd data-field="lastPoint"></dd></div>
+                    <div><dt>@UiText.Text("占位", "Placeholder")</dt><dd data-field="placeholder"></dd></div>
+                </dl>
+                <p class="pd-note" hidden></p>
+            </details>
         </article>
     </template>
 
@@ -136,8 +135,8 @@
         </header>
         <p id="pd-detail-info"></p>
         <section class="pd-detail-rule-overview" aria-label="@UiText.Text("明细规则状态", "Detail rule status")">
-            <h3>@UiText.Text("规则状态、命中和计算条件", "Rule status, hits and calculation conditions")</h3>
-            <dl class="pd-detail-rules"></dl>
+            <h3>@UiText.Text("规则状态与命中", "Rule status and hits")</h3>
+            <dl class="pd-detail-rules pd-rule-details"></dl>
             <p class="pd-detail-overall"></p>
         </section>
         <p>@UiText.Text("只读复核。规格判定针对单笔测量，控制图状态针对整个序列。点击测试详情查看当次规格限。", "Read-only review. Specification results apply to individual measurements; control status applies to the series. Open a test to inspect its specification limits.")</p>

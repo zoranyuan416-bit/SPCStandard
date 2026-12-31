@@ -232,6 +232,7 @@ try {
     assert.equal(pGroup.controlLine.ucl, 2);
     assert.equal(pGroup.controlLine.lcl, 1);
     assert.ok(pGroup.controlLine.upper2Sigma > pGroup.controlLine.upper1Sigma);
+    assert.ok(pGroup.controlLine.lower2Sigma < pGroup.controlLine.lower1Sigma);
     assert.equal(pGroup.pts.sequence, 3);
     assert.equal(pGroup.pts.resultId, 4);
     assert.equal(pGroup.pts.localDate, '2026-12-30');
@@ -239,10 +240,21 @@ try {
     assert.equal(pGroup.validPointCount, 2);
     assert.equal(pGroup.rules.status, 'NotEnoughData');
     assert.equal(pGroup.rules.overallStatus, 'NotEnoughData');
-    assert.match(page.document.querySelector('.pd-panel h2').textContent, /^P · /);
+    const panel = page.document.querySelector('.pd-panel');
+    assert.match(panel.querySelector('h2').textContent, /^P · /);
     assert.equal(page.document.querySelector('#pd-warning').hidden, true);
-    assert.equal(page.document.querySelector('.pd-panel .pd-pts-info [data-field="sequence"]').textContent, '3');
-    assert.equal(page.document.querySelector('.pd-panel .pd-pts-info [data-field="validPointCount"]').textContent, '2');
+    assert.equal(page.document.querySelectorAll('.pd-guide').length, 1);
+    assert.match(page.document.querySelector('.pd-guide').textContent, /points on the same side also count/);
+    assert.equal(panel.querySelector('.pd-card-details').open, false);
+    assert.equal(panel.querySelectorAll('.pd-limits thead th').length, 7);
+    assert.deepEqual([...panel.querySelectorAll('.pd-limits tbody tr > *')].map(cell => cell.textContent),
+        ['Value u', '2', '1.5', '1', '0.167', '1.667', '1.333']);
+    assert.equal(panel.querySelectorAll('.pd-legend span').length, 6);
+    assert.equal(panel.querySelectorAll('.pd-plot .pd-line').length, 6);
+    assert.doesNotMatch(page.document.querySelector('#pd-board').outerHTML, /2σ|upper2Sigma|lower2Sigma/);
+    assert.doesNotMatch(panel.textContent, /points on the same side also count/);
+    assert.equal(panel.querySelector('.pd-rules [data-rule="pts"] dd').textContent, '3');
+    assert.equal(panel.querySelector('.pd-rules [data-field="validPointCount"]').textContent, '2');
     assert.match(page.document.querySelector('.pd-panel .pd-pts-info [data-field="lastPoint"]').textContent, /2026-12-30.*4/);
     assert.match(page.document.querySelector('.pd-panel .pd-rule-overall').textContent,
         /Overall status: Not enough data.*Rule status: Not enough data/);
@@ -251,6 +263,7 @@ try {
     page.document.querySelectorAll('.pd-panel .pd-forward')[0].click();
     page.document.querySelectorAll('.pd-panel .pd-forward')[0].click();
     assert.match(page.document.querySelector('.pd-panel output').textContent, /3 \/ 3.*31\/12\/2026.*Missing/);
+    assert.equal(panel.querySelector('.pd-point-details').getAttribute('href'), '/Test?id=20001&resultId=20001#result-20001');
     page.document.querySelector('.pd-panel .pd-review').click();
     assert.equal(page.document.querySelectorAll('.pd-scroll tbody tr').length, 3);
     page.document.querySelector('#pd-details > header button').click();
@@ -284,7 +297,7 @@ try {
     const summarize = ({ url, status, body }) => ({ url, status, paging: body.paging });
     const summary = { cookie, dropdownState, dropdownQ: summarize(dropdownQ), manualQ: summarize(manualQ),
         unfiltered: unfiltered.map(summarize), monthMessage, dropdownP: dropdownP.map(summarize) };
-    console.log('PASS live Cookie TestServer + Razor DOM: month request, RuleItem limits/2sigma, PTS ordinal 3/valid 2, null final point, fixed month axis, details');
+    console.log('PASS real API DTO from isolated Cookie TestServer + Razor DOM: 2σ present in DTO only; 7 columns, 6 legend/plot series, three decimals, PTS 3/valid 2, missing point, month axis and details');
 } finally {
     host.stdin.end();
     const { code, signal } = await exit;
