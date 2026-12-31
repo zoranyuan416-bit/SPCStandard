@@ -168,6 +168,7 @@ public sealed class ProductDayChartRuleService(IProductDayChartBaselineProvider 
 {
     private const int Rule3Window = 6;
     private const int Rule8Window = 8;
+    internal const int MonthContextLength = Rule8Window - 1;
 
     private sealed record EvaluatedPoint(
         ProductDayChartPoint Point,
@@ -180,7 +181,7 @@ public sealed class ProductDayChartRuleService(IProductDayChartBaselineProvider 
     {
         if (request.Points.Count == 0)
             return EmptySummary("没有可评估的日内点位。");
-        if (new[]
+        if (request.ControlLine is null && new[]
             {
                 request.ProductName, request.MachineName, request.SiteName,
                 request.TestNest, request.Parameter, request.Unit
@@ -193,7 +194,13 @@ public sealed class ProductDayChartRuleService(IProductDayChartBaselineProvider 
             .ThenBy(x => x.TestId)
             .ThenBy(x => x.ResultId)
             .ToArray();
-        var values = points.Where(x => x.Value.HasValue).Select(x => x.Value!.Value).ToArray();
+        var firstInRange = request.ContextPointCount.GetValueOrDefault();
+        var values = points.Skip(firstInRange).Where(x => x.Value.HasValue).Select(x => x.Value!.Value).ToArray();
+        var current = request.ControlLine is { } line
+            ? new ProductDayChartBaselineResult(line.Status, Source: line.Source, Message: line.Message,
+                CL: line.CL, Sigma: line.Sigma, UCL: line.UCL, LCL: line.LCL,
+                Upper1Sigma: line.Upper1Sigma, Lower1Sigma: line.Lower1Sigma, Version: line.Version)
+            : null;
         var evaluated = new List<EvaluatedPoint>();
         var baselineStates = new List<ProductDayChartBaselineResult>();
         var baselineByResultId = new Dictionary<long, ProductDayChartBaselineResult>();
@@ -202,31 +209,33 @@ public sealed class ProductDayChartRuleService(IProductDayChartBaselineProvider 
         {
             if (!point.Value.HasValue)
                 continue;
-            var baseline = await ResolveAsync(request, values, point.CurveTime, ct);
+            var baseline = current ?? await ResolveAsync(request, values, point.CurveTime, ct);
             baselineStates.Add(baseline);
             baselineByResultId[point.ResultId] = baseline;
-            evaluated.Add(new EvaluatedPoint(point, index + 1, baseline));
+            if (index >= firstInRange)
+                evaluated.Add(new EvaluatedPoint(point, index - firstInRange + 1, baseline));
         }
 
         // Resolve a baseline for an all-null day as well, so the caller can
         // distinguish a configured but data-insufficient chart from an
         // unconfigured chart.
-        if (evaluated.Count == 0)
+        if (baselineStates.Count == 0)
         {
-            var baseline = await ResolveAsync(request, values, points[0].CurveTime, ct);
+            var baseline = current ?? await ResolveAsync(request, values, points[0].CurveTime, ct);
             baselineStates.Add(baseline);
         }
 
         var baselineState = AggregateBaselineState(baselineStates);
-        var pts = BuildPts(points);
+        var pts = request.ContextPointCount.HasValue ? null : BuildPts(points);
+        var ptsStatus = pts?.Status ?? ProductDayChartStatus.NotCalculated;
         if (baselineState == ProductDayChartStatus.InvalidLimits)
             return new ProductDayChartRuleSummary(
                 Rule1: ProductDayChartStatus.InvalidLimits,
                 Rule3: ProductDayChartStatus.InvalidLimits,
                 Rule8: ProductDayChartStatus.InvalidLimits,
-                Pts: pts.Status,
+                Pts: ptsStatus,
                 Status: ProductDayChartStatus.InvalidLimits,
-                Message: "控制图基线无效，规则未判定。",
+                Message: current?.Message ?? "控制图基线无效，规则未判定。",
                 PtsInfo: pts,
                 ValidPointCount: values.Length,
                 Rule1Hits: [], Rule3Hits: [], Rule8Hits: []);
@@ -235,9 +244,9 @@ public sealed class ProductDayChartRuleService(IProductDayChartBaselineProvider 
                 Rule1: ProductDayChartStatus.NotConfigured,
                 Rule3: ProductDayChartStatus.NotConfigured,
                 Rule8: ProductDayChartStatus.NotConfigured,
-                Pts: pts.Status,
+                Pts: ptsStatus,
                 Status: ProductDayChartStatus.NotCalculated,
-                Message: "未配置可追溯控制图基线，规则未计算。",
+                Message: current?.Message ?? "未配置可追溯控制图基线，规则未计算。",
                 PtsInfo: pts,
                 ValidPointCount: values.Length,
                 Rule1Hits: [], Rule3Hits: [], Rule8Hits: []);
@@ -246,7 +255,7 @@ public sealed class ProductDayChartRuleService(IProductDayChartBaselineProvider 
                 Rule1: baselineState,
                 Rule3: baselineState,
                 Rule8: baselineState,
-                Pts: pts.Status,
+                Pts: ptsStatus,
                 Status: baselineState,
                 Message: "控制图基线暂不可计算规则。",
                 PtsInfo: pts,
@@ -259,29 +268,32 @@ public sealed class ProductDayChartRuleService(IProductDayChartBaselineProvider 
                 Rule1: ProductDayChartStatus.NotEnoughData,
                 Rule3: ProductDayChartStatus.NotEnoughData,
                 Rule8: ProductDayChartStatus.NotEnoughData,
-                Pts: pts.Status,
+                Pts: ptsStatus,
                 Status: ProductDayChartStatus.NotEnoughData,
-                Message: $"有效样本数 {values.Length} 小于基线要求的 {minimumSamples}。",
+                Message: $"有效样本数 {values.Length} 小于规则要求的 {minimumSamples}。",
                 PtsInfo: pts,
                 ValidPointCount: values.Length,
                 Rule1Hits: [], Rule3Hits: [], Rule8Hits: []);
 
         var rule1Hits = EvaluateRule1(evaluated);
-        var rule3Hits = EvaluateRule3(points, baselineByResultId);
-        var rule8Hits = EvaluateRule8(points, baselineByResultId);
-        var rule3Status = HasWindow(points, baselineByResultId, Rule3Window) ? ProductDayChartStatus.Calculated : ProductDayChartStatus.NotEnoughData;
-        var rule8Status = HasWindow(points, baselineByResultId, Rule8Window) ? ProductDayChartStatus.Calculated : ProductDayChartStatus.NotEnoughData;
+        var rule3Hits = EvaluateRule3(points, baselineByResultId, firstInRange);
+        var rule8Hits = EvaluateRule8(points, baselineByResultId, firstInRange);
+        var rule3Status = HasWindow(points, baselineByResultId, Rule3Window, firstInRange) ? ProductDayChartStatus.Calculated : ProductDayChartStatus.NotEnoughData;
+        var rule8Status = HasWindow(points, baselineByResultId, Rule8Window, firstInRange) ? ProductDayChartStatus.Calculated : ProductDayChartStatus.NotEnoughData;
         var overall = rule3Status == ProductDayChartStatus.NotEnoughData || rule8Status == ProductDayChartStatus.NotEnoughData
             ? ProductDayChartStatus.NotEnoughData
             : ProductDayChartStatus.Calculated;
-        var message = overall == ProductDayChartStatus.NotEnoughData
-            ? "部分规则缺少连续的有效日内点位，未显示为通过。"
+        var overallStatus = rule1Hits.Count + rule3Hits.Count + rule8Hits.Count > 0
+            ? ProductDayChartOverallStatus.Triggered
+            : overall == ProductDayChartStatus.Calculated ? ProductDayChartOverallStatus.Pass : ProductDayChartOverallStatus.NotEnoughData;
+        var message = overallStatus == ProductDayChartOverallStatus.NotEnoughData
+            ? "部分规则缺少连续的有效点位，未显示为通过。"
             : null;
         return new ProductDayChartRuleSummary(
             Rule1: ProductDayChartStatus.Calculated,
             Rule3: rule3Status,
             Rule8: rule8Status,
-            Pts: pts.Status,
+            Pts: ptsStatus,
             Status: overall,
             Message: message,
             Rule1HitEnd: rule1Hits.LastOrDefault(),
@@ -291,7 +303,8 @@ public sealed class ProductDayChartRuleService(IProductDayChartBaselineProvider 
             Rule3Hits: rule3Hits,
             Rule8Hits: rule8Hits,
             PtsInfo: pts,
-            ValidPointCount: values.Length);
+            ValidPointCount: values.Length,
+            OverallStatus: overallStatus);
     }
 
     private async Task<ProductDayChartBaselineResult> ResolveAsync(
@@ -397,23 +410,24 @@ public sealed class ProductDayChartRuleService(IProductDayChartBaselineProvider 
 
     private static List<ProductDayChartRuleHit> EvaluateRule3(
         IReadOnlyList<ProductDayChartPoint> points,
-        IReadOnlyDictionary<long, ProductDayChartBaselineResult> baselines)
+        IReadOnlyDictionary<long, ProductDayChartBaselineResult> baselines,
+        int firstInRange)
     {
         var hits = new List<ProductDayChartRuleHit>();
-        for (var end = Rule3Window - 1; end < points.Count; end++)
+        for (var end = Math.Max(firstInRange, Rule3Window - 1); end < points.Count; end++)
         {
             var window = points.Skip(end - Rule3Window + 1).Take(Rule3Window).ToArray();
             if (!UsableWindow(window, baselines))
                 continue;
-            var direction = Math.Sign(window[1].Value!.Value - window[0].Value!.Value);
+            var direction = decimal.Compare(window[1].Value!.Value, window[0].Value!.Value);
             if (direction == 0)
                 continue;
             if (Enumerable.Range(1, window.Length - 1).Any(i =>
-                    Math.Sign(window[i].Value!.Value - window[i - 1].Value!.Value) != direction))
+                    decimal.Compare(window[i].Value!.Value, window[i - 1].Value!.Value) != direction))
                 continue;
             if (HasBaselineSwitch(window, baselines))
                 continue;
-            hits.Add(new ProductDayChartRuleHit(window[^1].ResultId, end + 1, window[^1].CurveTime,
+            hits.Add(new ProductDayChartRuleHit(window[^1].ResultId, end - firstInRange + 1, window[^1].CurveTime,
                 baselines[window[^1].ResultId].Version));
         }
         return hits;
@@ -421,28 +435,18 @@ public sealed class ProductDayChartRuleService(IProductDayChartBaselineProvider 
 
     private static List<ProductDayChartRuleHit> EvaluateRule8(
         IReadOnlyList<ProductDayChartPoint> points,
-        IReadOnlyDictionary<long, ProductDayChartBaselineResult> baselines)
+        IReadOnlyDictionary<long, ProductDayChartBaselineResult> baselines,
+        int firstInRange)
     {
         var hits = new List<ProductDayChartRuleHit>();
-        for (var end = Rule8Window - 1; end < points.Count; end++)
+        for (var end = Math.Max(firstInRange, Rule8Window - 1); end < points.Count; end++)
         {
             var window = points.Skip(end - Rule8Window + 1).Take(Rule8Window).ToArray();
             if (!UsableWindow(window, baselines) || HasBaselineSwitch(window, baselines))
                 continue;
-            var lower = window.Select(x => baselines[x.ResultId].Lower1Sigma!.Value).ToArray();
-            var upper = window.Select(x => baselines[x.ResultId].Upper1Sigma!.Value).ToArray();
-            var low = false;
-            var high = false;
-            var outside = true;
-            for (var i = 0; i < window.Length; i++)
-            {
-                var value = window[i].Value!.Value;
-                if (value < lower[i]) low = true;
-                else if (value > upper[i]) high = true;
-                else outside = false;
-            }
-            if (outside && low && high)
-                hits.Add(new ProductDayChartRuleHit(window[^1].ResultId, end + 1, window[^1].CurveTime,
+            if (window.All(point => point.Value < baselines[point.ResultId].Lower1Sigma
+                    || point.Value > baselines[point.ResultId].Upper1Sigma))
+                hits.Add(new ProductDayChartRuleHit(window[^1].ResultId, end - firstInRange + 1, window[^1].CurveTime,
                     baselines[window[^1].ResultId].Version));
         }
         return hits;
@@ -451,10 +455,12 @@ public sealed class ProductDayChartRuleService(IProductDayChartBaselineProvider 
     private static bool HasWindow(
         IReadOnlyList<ProductDayChartPoint> points,
         IReadOnlyDictionary<long, ProductDayChartBaselineResult> baselines,
-        int length)
+        int length,
+        int firstInRange)
         => points.Count >= length && Enumerable.Range(0, points.Count - length + 1)
             .Any(start =>
             {
+                if (start + length <= firstInRange) return false;
                 var window = points.Skip(start).Take(length).ToArray();
                 return UsableWindow(window, baselines) && !HasBaselineSwitch(window, baselines);
             });

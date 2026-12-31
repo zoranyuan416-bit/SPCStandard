@@ -36,6 +36,7 @@ public sealed class ProductDayChartRuleServiceTests
         Assert.Empty(result.Rule1Hits!);
         Assert.Empty(result.Rule8Hits!);
         Assert.Equal(ProductDayChartStatus.Calculated, result.Rule8);
+        Assert.Equal(ProductDayChartOverallStatus.Pass, result.OverallStatus);
     }
 
     [Fact]
@@ -43,7 +44,8 @@ public sealed class ProductDayChartRuleServiceTests
     {
         var service = new ProductDayChartRuleService(new FixedBaselineProvider(Baseline()));
         var equal = await service.EvaluateAsync(Request(Points([1, 2, 3, 3, 4, 5, 6])));
-        var increasing = await service.EvaluateAsync(Request(Points([1, 2, 3, 4, 5, 6])));
+        var increasing = await service.EvaluateAsync(Request(Points([7, 8, 9, 10, 11, 12])));
+        var decreasing = await service.EvaluateAsync(Request(Points([13, 12, 11, 10, 9, 8])));
         var overlapping = await service.EvaluateAsync(Request(Points([1, 2, 3, 4, 5, 6, 7])));
 
         Assert.Equal(ProductDayChartStatus.Calculated, equal.Rule3);
@@ -51,23 +53,31 @@ public sealed class ProductDayChartRuleServiceTests
         Assert.Equal(ProductDayChartStatus.Calculated, increasing.Rule3);
         Assert.Single(increasing.Rule3Hits!);
         Assert.Equal(6, increasing.Rule3HitEnd!.Sequence);
+        Assert.Single(decreasing.Rule3Hits!);
+        Assert.Empty(increasing.Rule1Hits!);
+        Assert.Equal(ProductDayChartOverallStatus.Triggered, increasing.OverallStatus);
         Assert.Equal(2, overlapping.Rule3Hits!.Count);
         Assert.Equal(7, overlapping.Rule3HitEnd!.Sequence);
     }
 
     [Fact]
-    public async Task Rule8RequiresBothSidesAndMissingValueBreaksWindow()
+    public async Task Rule8AcceptsSameSideAndMissingValueBreaksBothWindows()
     {
         var service = new ProductDayChartRuleService(new FixedBaselineProvider(Baseline()));
-        var sameSide = await service.EvaluateAsync(Request(Points([6, 6, 6, 6, 6, 6, 6, 6])));
-        var missing = await service.EvaluateAsync(Request(Points([6, 6, 6, 6, null, 14, 14, 14])));
+        var sameSide = await service.EvaluateAsync(Request(Points([8, 8, 8, 8, 8, 8, 8, 8])));
+        var missing = await service.EvaluateAsync(Request(Points([7, 7.1m, 7.2m, 7.3m, null, 7.4m, 7.5m, 7.6m, 7.7m, null])));
 
-        Assert.Empty(sameSide.Rule8Hits!);
+        Assert.Single(sameSide.Rule8Hits!);
+        Assert.Empty(sameSide.Rule1Hits!);
+        Assert.Equal(ProductDayChartOverallStatus.Triggered, sameSide.OverallStatus);
         Assert.Equal(ProductDayChartStatus.Calculated, sameSide.Rule8);
         Assert.Empty(missing.Rule8Hits!);
         Assert.Equal(ProductDayChartStatus.NotEnoughData, missing.Rule8);
-        Assert.Equal(7, missing.ValidPointCount);
-        Assert.Equal(8, missing.PtsInfo!.Sequence);
+        Assert.Empty(missing.Rule3Hits!);
+        Assert.Equal(ProductDayChartStatus.NotEnoughData, missing.Rule3);
+        Assert.Equal(ProductDayChartOverallStatus.NotEnoughData, missing.OverallStatus);
+        Assert.Equal(8, missing.ValidPointCount);
+        Assert.Equal(9, missing.PtsInfo!.Sequence);
     }
 
     [Fact]

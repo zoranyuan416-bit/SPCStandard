@@ -106,48 +106,55 @@ internal static class Runner
         // Neither historical label is derived from the current asset record.
         var asset = new StandardPart { Code = "STD", Name = "Current asset", SerialNumber = "Current SN",
             Batch = new StandardPartBatch { Code = "B", Name = "Batch" } };
-        db.AddRange(nest, asset, new SpcSettings { ValidityMinutes = 60 });
+        var item = new SpcTestItem { Code = "VALUE", Name = "Value", Unit = "u" };
+        var other = new SpcTestItem { Code = "OTHER", Name = "Other value", Unit = "u" };
+        db.AddRange(nest, asset, item, other, new SpcSettings { ValidityMinutes = 60 });
+        db.RuleItems.AddRange(
+            new StandardPartRuleItem { StandardPart = asset, TestItem = item, Temperature = 25,
+                Lower = 1, Upper = 2, Target = 1.5m },
+            new StandardPartRuleItem { StandardPart = asset, TestItem = other, Temperature = 30,
+                Lower = 2, Upper = 3, Target = 2.7m });
         await db.SaveChangesAsync();
 
-        var start = new DateTime(2026, 12, 30, 0, 0, 0, DateTimeKind.Utc);
-        for (var id = 1; id <= 20_001; id++)
+        SpcTest Test(long id, DateTime at, decimal? value, long resultId, string serial = "SN-SHARED")
         {
-            var at = start.AddSeconds(id - 1);
-            var test = new SpcTest
+            return new SpcTest
             {
                 Id = id, MachineId = machine.Id, MachineName = machine.Name, MachineCode = machine.Code,
                 Actor = "seed", RequestId = $"point-{id}", ReceiptOrder = id, ReceivedAt = at, TestedAt = at,
                 ValidityMinutes = 60, ExpireAt = at.AddHours(1), Result = SpcStatus.Pass,
                 Parts = [new SpcStandardPartTest
                 {
-                    StandardPartId = asset.Id, PartCode = asset.Code, PartName = id < 20_001 ? "P" : "Q",
+                    StandardPartId = asset.Id, PartCode = asset.Code, PartName = "P",
                     TestNestId = nest.Id, TestNestName = nest.Name, Temperature = 25,
-                    SerialNumberSnapshot = "SN-SHARED", SerialNumberStatus = ProductSerialNumberStatus.Present,
+                    SerialNumberSnapshot = serial, SerialNumberStatus = ProductSerialNumberStatus.Present,
                     Result = SpcStatus.Pass,
-                    Results = [new SpcTestResult { Id = id, ItemName = "Value", Unit = "u", Actual = 1.5m,
+                    Results = [new SpcTestResult { Id = resultId, ItemCode = item.Code, ItemName = "Value", Unit = "u", Actual = value,
                         Lower = 1, Upper = 2, Result = SpcStatus.Pass }]
                 }]
             };
-            if (id == 20_001)
-            {
-                // Another result on the same test, outside the chart's SN-SHARED query.
-                test.Parts.Add(new SpcStandardPartTest
-                {
-                    StandardPartId = asset.Id, PartCode = asset.Code, PartName = "Q",
-                    TestNestId = nest.Id, TestNestName = nest.Name, Temperature = 30,
-                    SerialNumberSnapshot = "SN-DETAIL", SerialNumberStatus = ProductSerialNumberStatus.Present,
-                    Result = SpcStatus.Pass,
-                    Results = [new SpcTestResult { Id = 20_002, ItemName = "Other value", Unit = "u", Actual = 2.5m,
-                        Lower = 2, Upper = 3, Result = SpcStatus.Pass }]
-                });
-            }
-            db.Tests.Add(test);
-            if (id % 1000 == 0)
-            {
-                await db.SaveChangesAsync();
-                db.ChangeTracker.Clear();
-            }
         }
+        var tests = new List<SpcTest>
+        {
+            Test(1, new DateTime(2026, 12, 1, 0, 0, 0, DateTimeKind.Utc), 1.5m, 1),
+            Test(2, new DateTime(2026, 12, 30, 0, 0, 0, DateTimeKind.Utc), 1.4m, 2),
+            Test(3, new DateTime(2026, 12, 30, 1, 0, 0, DateTimeKind.Utc), 1.6m, 3),
+            Test(4, new DateTime(2026, 12, 30, 2, 0, 0, DateTimeKind.Utc), 1.7m, 4),
+            Test(5, new DateTime(2026, 12, 31, 0, 0, 0, DateTimeKind.Utc), 1.8m, 5),
+            Test(20_001, new DateTime(2026, 12, 31, 1, 0, 0, DateTimeKind.Utc), null, 20_001)
+        };
+        // Keep a second product/result on the final test for read-only detail
+        // selection while the P series deliberately ends with a null value.
+        tests[^1].Parts.Add(new SpcStandardPartTest
+        {
+            StandardPartId = asset.Id, PartCode = asset.Code, PartName = "Q",
+            TestNestId = nest.Id, TestNestName = nest.Name, Temperature = 30,
+            SerialNumberSnapshot = "SN-DETAIL", SerialNumberStatus = ProductSerialNumberStatus.Present,
+            Result = SpcStatus.Pass,
+            Results = [new SpcTestResult { Id = 20_002, ItemCode = other.Code, ItemName = "Other value", Unit = "u", Actual = 2.5m,
+                Lower = 2, Upper = 3, Result = SpcStatus.Pass }]
+        });
+        db.Tests.AddRange(tests);
         await db.SaveChangesAsync();
     }
 }

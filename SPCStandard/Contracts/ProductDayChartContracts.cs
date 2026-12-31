@@ -39,7 +39,9 @@ public record ProductDayChartQueryRequest(
     int Page = 1,
     int PageSize = ProductDayChartContracts.DefaultPageSize,
     int MaxPoints = ProductDayChartContracts.MaxPoints,
-    string? ProductName = null);
+    string? ProductName = null,
+    int? Year = null,
+    int? Month = null);
 public record ProductDayChartPoint(
     long ResultId,
     long TestId,
@@ -110,7 +112,9 @@ public record ProductDayChartRuleRequest(
     DateOnly Date,
     string TimeZoneId,
     IReadOnlyList<ProductDayChartPoint> Points,
-    string? ProductName = null);
+    string? ProductName = null,
+    ProductDayChartControlLine? ControlLine = null,
+    int? ContextPointCount = null);
 public enum ProductDayChartPtsSource
 {
     LastValidMeasurementOrdinal
@@ -123,13 +127,21 @@ public record ProductDayChartPts(
     ProductDayChartStatus Status = ProductDayChartStatus.NotEnoughData,
     long? ResultId = null,
     DateTime? CurveTime = null,
-    bool IsPlaceholder = false);
+    bool IsPlaceholder = false,
+    DateOnly? LocalDate = null);
 
 public record ProductDayChartRuleHit(
     long ResultId,
     int Sequence,
     DateTime CurveTime,
     string? BaselineVersion = null);
+
+public enum ProductDayChartOverallStatus
+{
+    NotEnoughData,
+    Triggered,
+    Pass
+}
 
 public record ProductDayChartRuleSummary(
     ProductDayChartStatus Rule1 = ProductDayChartStatus.NotConfigured,
@@ -145,7 +157,8 @@ public record ProductDayChartRuleSummary(
     IReadOnlyList<ProductDayChartRuleHit>? Rule3Hits = null,
     IReadOnlyList<ProductDayChartRuleHit>? Rule8Hits = null,
     ProductDayChartPts? PtsInfo = null,
-    int ValidPointCount = 0);
+    int ValidPointCount = 0,
+    ProductDayChartOverallStatus OverallStatus = ProductDayChartOverallStatus.NotEnoughData);
 
 public interface IProductDayChartRuleService
 {
@@ -168,7 +181,9 @@ public record ProductDayChartControlLine(
     string? Version = null,
     DateTime? EffectiveFromUtc = null,
     DateTime? EffectiveToUtc = null,
-    string? MatchKey = null);
+    string? MatchKey = null,
+    decimal? Upper2Sigma = null,
+    decimal? Lower2Sigma = null);
 
 public record ProductDayChartControlLineSegment(
     DateTime FromUtc,
@@ -212,4 +227,6 @@ public record ProductDayChartResponse(
     string? ProductSerialNumber,
     ProductDayChartPaging Paging,
     IReadOnlyList<ProductDayChartGroup> Groups,
-    string? ProductName = null);
+    string? ProductName = null,
+    int? Year = null,
+    int? Month = null);

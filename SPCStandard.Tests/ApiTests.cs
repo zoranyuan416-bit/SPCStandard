@@ -106,8 +106,39 @@ public class ApiTests : IAsyncLifetime
         Assert.Equal(1.5m, point.GetProperty("value").GetDecimal());
         Assert.Equal("SN-001", json.GetProperty("productSerialNumber").GetString());
         Assert.Equal("Part", json.GetProperty("productName").GetString());
-        Assert.Equal("NotConfigured", group.GetProperty("controlLine").GetProperty("status").GetString());
-        Assert.Equal("NotCalculated", group.GetProperty("rules").GetProperty("status").GetString());
+        var line = group.GetProperty("controlLine");
+        Assert.Equal("Ready", line.GetProperty("status").GetString());
+        Assert.Equal("RuleItem", line.GetProperty("source").GetString());
+        Assert.Equal(2m, line.GetProperty("ucl").GetDecimal());
+        Assert.Equal(1m, line.GetProperty("lcl").GetDecimal());
+        Assert.True(line.GetProperty("upper2Sigma").GetDecimal() > line.GetProperty("upper1Sigma").GetDecimal());
+        Assert.True(line.GetProperty("lower2Sigma").GetDecimal() < line.GetProperty("lower1Sigma").GetDecimal());
+        Assert.Equal("NotEnoughData", group.GetProperty("rules").GetProperty("overallStatus").GetString());
+
+        const string route = "/api/spc/product-day?";
+        const string day = "date=2025-12-01&machine=Machine&siteTimeZone=China%20Standard%20Time";
+        var legacy = await client.GetFromJsonAsync<System.Text.Json.JsonElement>($"{route}{day}&sn=SN-001");
+        var legacyPoint = Assert.Single(Assert.Single(legacy.GetProperty("groups").EnumerateArray()).GetProperty("points").EnumerateArray());
+        Assert.Equal(point.GetProperty("resultId").GetInt64(), legacyPoint.GetProperty("resultId").GetInt64());
+        var excluded = await client.GetFromJsonAsync<System.Text.Json.JsonElement>($"{route}{day}&sn=wrong");
+        Assert.Empty(excluded.GetProperty("groups").EnumerateArray());
+
+        var month = await client.GetFromJsonAsync<System.Text.Json.JsonElement>(
+            $"{route}year=2025&month=12&sn=SN-001&tester=Machine&timeZoneId=China%20Standard%20Time");
+        Assert.Equal(2025, month.GetProperty("year").GetInt32());
+        Assert.Equal(12, month.GetProperty("month").GetInt32());
+        Assert.Equal("China Standard Time", month.GetProperty("timeZoneId").GetString());
+        Assert.Equal("2025-11-30T16:00:00Z", month.GetProperty("fromUtc").GetString());
+        Assert.Equal("2025-12-31T16:00:00Z", month.GetProperty("toUtcExclusive").GetString());
+        var monthGroup = Assert.Single(month.GetProperty("groups").EnumerateArray());
+        Assert.Equal(point.GetRawText(), Assert.Single(monthGroup.GetProperty("points").EnumerateArray()).GetRawText());
+        Assert.Equal("NotEnoughData", monthGroup.GetProperty("rules").GetProperty("status").GetString());
+        Assert.Equal("NotEnoughData", monthGroup.GetProperty("rules").GetProperty("overallStatus").GetString());
+        Assert.Equal("Calculated", monthGroup.GetProperty("rules").GetProperty("pts").GetString());
+        var pts = monthGroup.GetProperty("pts");
+        Assert.Equal(1, pts.GetProperty("sequence").GetInt32());
+        Assert.Equal(point.GetProperty("resultId").GetInt64(), pts.GetProperty("resultId").GetInt64());
+        Assert.Equal("2025-12-01", pts.GetProperty("localDate").GetString());
     }
 
     [Fact]
@@ -182,6 +213,24 @@ public class ApiTests : IAsyncLifetime
         Assert.Equal(HttpStatusCode.BadRequest, maxDate.StatusCode);
         Assert.Equal(HttpStatusCode.BadRequest, malformed.StatusCode);
         Assert.DoesNotContain("服务处理失败", await maxDate.Content.ReadAsStringAsync());
+    }
+
+    [Theory]
+    [InlineData("year=2026")]
+    [InlineData("month=1")]
+    [InlineData("year=2026&month=0")]
+    [InlineData("year=2026&month=13")]
+    [InlineData("year=0&month=1")]
+    [InlineData("year=10000&month=1")]
+    [InlineData("year=invalid&month=1")]
+    [InlineData("year=9999&month=12")]
+    [InlineData("year=1&month=1&timeZoneId=China%20Standard%20Time")]
+    [InlineData("date=2026-01-01&year=2026&month=1")]
+    public async Task ProductDayChartRejectsInvalidCalendarMonth(string parameters)
+    {
+        await Login("operator");
+        var response = await client.GetAsync($"/api/spc/product-day?tester=Machine&{parameters}");
+        Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
     }
     [Fact] public async Task OperatorCannotManageUsersOrWriteRules()
     {

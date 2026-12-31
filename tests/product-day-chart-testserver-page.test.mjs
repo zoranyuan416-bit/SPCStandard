@@ -10,7 +10,7 @@ import { JSDOM, VirtualConsole } from 'jsdom';
 const root = fileURLToPath(new URL('../', import.meta.url));
 const js = fs.readFileSync(path.join(root, 'SPCStandard/wwwroot/js/product-day-chart.js'), 'utf8');
 const pageUrl = '/ProductDayChart?culture=en-US';
-const tester = 'Tester-A', date = '2026-12-30', sn = 'SN-SHARED';
+const tester = 'Tester-A', month = '2026-12';
 const host = spawn('dotnet', ['run', '--project', 'tests/ProductDayChart.TestServer', '--no-launch-profile'], {
     cwd: root, stdio: ['pipe', 'pipe', 'inherit'], signal: AbortSignal.timeout(180_000)
 });
@@ -80,8 +80,7 @@ async function openPage() {
     assert.equal(document.querySelectorAll('.pd-dot').length, 0);
     assert.equal(requests.length, 0);
     form.elements.tester.value = tester;
-    form.elements.sn.value = sn;
-    form.elements.date.value = date;
+    form.elements.month.value = month;
     form.elements.timeZoneId.value = 'UTC';
 
     async function submit() {
@@ -98,23 +97,29 @@ async function openPage() {
         return requests.slice(before);
     }
 
-    return { dom, html, status, document, select, input, candidates, submit,
+    return { dom, html, status, document, form, select, input, candidates, submit,
         change: (element, event) => element.dispatchEvent(new window.Event(event, { bubbles: true })) };
 }
 
-function checkRequests(requests, product, pages) {
+function checkRequests(requests, product, pages, selectedMonth = month) {
+    const [selectedYear, selectedMonthNumber] = selectedMonth.split('-');
     assert.equal(requests.length, pages);
     requests.forEach(({ url, status, body }, i) => {
         const query = new URL(url, 'https://test.invalid').searchParams;
         assert.equal(status, 200);
-        assert.equal(query.get('sn'), sn);
+        assert.equal(query.has('sn'), false);
         assert.equal(query.get('tester'), tester);
-        assert.equal(query.get('date'), date);
+        assert.equal(query.get('year'), selectedYear);
+        assert.equal(query.get('month'), selectedMonthNumber);
+        assert.equal(query.has('date'), false);
         assert.equal(query.get('timeZoneId'), 'UTC');
         assert.equal(query.get('productName'), product);
         assert.equal(query.get('page'), String(i + 1));
         assert.equal(body.paging.page, i + 1);
-        assert.equal(body.productSerialNumber, sn);
+        assert.equal(body.productSerialNumber, null);
+        assert.equal(body.year, Number(selectedYear));
+        assert.equal(body.month, Number(selectedMonthNumber));
+        assert.equal(body.date, `${selectedMonth}-01`);
         assert.equal(body.productName ?? null, product);
     });
 }
@@ -122,29 +127,32 @@ function checkRequests(requests, product, pages) {
 const points = body => body.groups.flatMap(group => group.points);
 const dimensions = ({ machineName, siteName, testNest, temperature, parameter, unit }) =>
     [machineName, siteName, testNest, temperature, parameter, unit];
-const expectedDimensions = [tester, 'Scenario Site', 'Nest-A', 25, 'Value', 'u'];
+const expectedQDimensions = [tester, 'Scenario Site', 'Nest-A', 30, 'Other value', 'u'];
 function checkQ(page, requests) {
     checkRequests(requests, 'Q', 1);
     const { body } = requests[0];
     assert.deepEqual(body.paging, { page: 1, pageSize: 2000, totalPoints: 1, returnedPoints: 1,
         hasNextPage: false, truncated: false, nextPage: null });
-    assert.deepEqual(body.groups.map(dimensions), [expectedDimensions]);
+    assert.deepEqual(body.groups.map(dimensions), [expectedQDimensions]);
     assert.deepEqual(points(body).map(({ testId, resultId, partName, productSerialNumber }) =>
-        [testId, resultId, partName, productSerialNumber]), [[20001, 20001, 'Q', sn]]);
+        [testId, resultId, partName, productSerialNumber]), [[20001, 20002, 'Q', 'SN-DETAIL']]);
     const group = body.groups[0];
     if (Array.isArray(group.controlLineSegments)) {
         assert.equal(group.controlLineSegments.length, 1);
-        assert.equal(group.controlLineSegments[0].controlLine.status, 'NotConfigured');
-        assert.equal(group.controlLineSegments[0].controlLine.matchKey, null);
+        assert.equal(group.controlLineSegments[0].controlLine.status, 'Ready');
+        assert.equal(group.controlLineSegments[0].controlLine.source, 'RuleItem');
+        assert.equal(group.controlLineSegments[0].controlLine.version, null);
+        assert.equal(group.controlLineSegments[0].controlLine.effectiveFromUtc, null);
         assert.equal(group.pts.source, 'LastValidMeasurementOrdinal');
         assert.equal(group.pts.validPointCount, 1);
+        assert.equal(group.pts.sequence, 1);
         assert.equal(group.validPointCount, 1);
         assert.deepEqual(group.rules.rule1Hits, []);
     }
     assert.equal(page.document.querySelectorAll('.pd-panel').length, 1);
     assert.equal(page.document.querySelectorAll('.pd-dot').length, 1);
     assert.match(page.document.querySelector('.pd-panel h2').textContent, /^Q · /);
-    assert.match(page.document.querySelector('.pd-dot title').textContent, /· Q · SN: SN-SHARED$/);
+    assert.match(page.document.querySelector('.pd-dot title').textContent, /· Q · SN: SN-DETAIL$/);
     assert.match(page.document.querySelector('#pd-message').textContent, /Loaded 1 \/ 1 points \(1 pages\)/);
     assert.equal(page.document.querySelector('#pd-warning').hidden, true);
     return requests[0];
@@ -163,7 +171,7 @@ try {
     const detailChecks = [];
     for (const [query, selectedId, selectedValue, culture] of [
         ['&resultId=20002', 20002, '2.5', 'en-US'],
-        ['&resultId=20001', 20001, '1.5', 'zh-CN'],
+        ['&resultId=20001', 20001, '缺失', 'zh-CN'],
         ['', null], ['&resultId=1', null], ['&resultId=99999', null], ['&resultId=bad', null], ['&resultId=-1', null]
     ]) {
         const response = await get(`/Test?id=20001${query}&culture=${culture ?? 'en-US'}`);
@@ -198,35 +206,73 @@ try {
 
     const page = await openPage();
     const unfiltered = await page.submit();
-    checkRequests(unfiltered, null, 10);
+    checkRequests(unfiltered, null, 1);
     assert.deepEqual(unfiltered.flatMap(({ body }) => points(body)).map(point => point.resultId),
-        Array.from({ length: 20_000 }, (_, index) => index + 1));
-    assert.ok(unfiltered.every(({ body }) => points(body).every(point => point.partName === 'P')));
-    assert.equal(page.document.querySelectorAll('.pd-dot').length, 20_000);
-    assert.equal(page.document.querySelector('#pd-warning').hidden, false);
-    const cappedMessage = page.document.querySelector('#pd-message').textContent;
-    assert.match(cappedMessage, /Loaded 20000 \/ 20001 points \(10 pages\)/);
-    const tenth = unfiltered.at(-1);
-    assert.deepEqual(tenth.body.paging, { page: 10, pageSize: 2000, totalPoints: 20_001, returnedPoints: 2000,
-        hasNextPage: false, truncated: true, nextPage: null });
-    const beyondUrl = new URL(tenth.url, 'https://test.invalid');
-    beyondUrl.searchParams.set('page', '11');
-    const beyond = await get(beyondUrl.pathname + beyondUrl.search);
-    const beyondBody = JSON.parse(beyond.body);
-    assert.deepEqual(beyondBody.paging, { page: 11, pageSize: 2000, totalPoints: 20_001, returnedPoints: 0,
-        hasNextPage: false, truncated: true, nextPage: null });
+        [1, 4, 20_001, 20_002]);
+    assert.deepEqual(points(unfiltered[0].body).map(point => point.partName), ['P', 'P', 'P', 'Q']);
+    assert.equal(page.document.querySelectorAll('.pd-dot').length, 3);
+    assert.equal(page.document.querySelector('#pd-warning').hidden, true);
+    const monthMessage = page.document.querySelector('#pd-message').textContent;
+    assert.match(monthMessage, /Loaded 4 \/ 4 points \(1 pages\)/);
+    assert.match(page.document.querySelector('.pd-plot svg').textContent, /31/);
 
     page.select.value = 'P';
     page.change(page.select, 'change');
     const dropdownP = await page.submit();
-    checkRequests(dropdownP, 'P', 10);
-    assert.deepEqual(dropdownP.at(-1).body.paging, { page: 10, pageSize: 2000, totalPoints: 20_000, returnedPoints: 2000,
+    checkRequests(dropdownP, 'P', 1);
+    assert.deepEqual(dropdownP.at(-1).body.paging, { page: 1, pageSize: 2000, totalPoints: 3, returnedPoints: 3,
         hasNextPage: false, truncated: false, nextPage: null });
-    assert.ok(dropdownP.every(({ body }) => body.paging.totalPoints === 20_000 &&
+    assert.ok(dropdownP.every(({ body }) => body.paging.totalPoints === 3 &&
         points(body).every(point => point.partName === 'P')));
-    assert.deepEqual(dropdownP[0].body.groups.map(dimensions), [expectedDimensions]);
+    const pGroup = dropdownP[0].body.groups[0];
+    assert.deepEqual(dimensions(pGroup), [tester, 'Scenario Site', 'Nest-A', 25, 'Value', 'u']);
+    assert.equal(pGroup.controlLine.source, 'RuleItem');
+    assert.equal(pGroup.controlLine.version, null);
+    assert.equal(pGroup.controlLine.effectiveFromUtc, null);
+    assert.equal(pGroup.controlLine.ucl, 2);
+    assert.equal(pGroup.controlLine.lcl, 1);
+    assert.ok(pGroup.controlLine.upper2Sigma > pGroup.controlLine.upper1Sigma);
+    assert.equal(pGroup.pts.sequence, 3);
+    assert.equal(pGroup.pts.resultId, 4);
+    assert.equal(pGroup.pts.localDate, '2026-12-30');
+    assert.equal(pGroup.pts.validPointCount, 2);
+    assert.equal(pGroup.validPointCount, 2);
+    assert.equal(pGroup.rules.status, 'NotEnoughData');
+    assert.equal(pGroup.rules.overallStatus, 'NotEnoughData');
     assert.match(page.document.querySelector('.pd-panel h2').textContent, /^P · /);
     assert.equal(page.document.querySelector('#pd-warning').hidden, true);
+    assert.equal(page.document.querySelector('.pd-panel .pd-pts-info [data-field="sequence"]').textContent, '3');
+    assert.equal(page.document.querySelector('.pd-panel .pd-pts-info [data-field="validPointCount"]').textContent, '2');
+    assert.match(page.document.querySelector('.pd-panel .pd-pts-info [data-field="lastPoint"]').textContent, /2026-12-30.*4/);
+    assert.match(page.document.querySelector('.pd-panel .pd-rule-overall').textContent,
+        /Overall status: Not enough data.*Rule status: Not enough data/);
+    assert.equal(page.document.querySelectorAll('.pd-panel .pd-dot').length, 2);
+    assert.equal(page.document.querySelectorAll('.pd-panel .pd-gap').length, 1);
+    page.document.querySelectorAll('.pd-panel .pd-forward')[0].click();
+    page.document.querySelectorAll('.pd-panel .pd-forward')[0].click();
+    assert.match(page.document.querySelector('.pd-panel output').textContent, /3 \/ 3.*31\/12\/2026.*Missing/);
+    page.document.querySelector('.pd-panel .pd-review').click();
+    assert.equal(page.document.querySelectorAll('.pd-scroll tbody tr').length, 3);
+    page.document.querySelector('#pd-details > header button').click();
+
+    page.form.elements.month.value = '2026-01';
+    page.change(page.form.elements.month, 'input');
+    const emptyMonthRequests = await page.submit();
+    checkRequests(emptyMonthRequests, 'P', 1, '2026-01');
+    assert.equal(emptyMonthRequests[0].body.groups.length, 0);
+    assert.equal(page.document.querySelectorAll('.pd-panel').length, 0);
+    assert.equal(page.document.querySelectorAll('.pd-empty-month').length, 1);
+    assert.deepEqual([...page.document.querySelectorAll('.pd-empty-month svg text')].map(node => node.textContent).filter(Boolean).slice(-1), ['31']);
+    assert.equal(page.document.querySelectorAll('.pd-empty-month .pd-dot, .pd-empty-month .pd-rules, .pd-empty-month .pd-pts-info').length, 0);
+    assert.match(page.document.querySelector('#pd-message').textContent, /No matching records for this month/);
+
+    page.form.elements.month.value = month;
+    page.change(page.form.elements.month, 'input');
+    const restoredRequests = await page.submit();
+    checkRequests(restoredRequests, 'P', 1, month);
+    assert.equal(page.document.querySelectorAll('.pd-empty-month').length, 0);
+    assert.equal(page.document.querySelectorAll('.pd-panel').length, 1);
+    assert.equal(page.document.querySelectorAll('.pd-panel .pd-dot').length, 2);
 
     page.input.value = 'Q';
     page.change(page.input, 'input');
@@ -237,10 +283,8 @@ try {
 
     const summarize = ({ url, status, body }) => ({ url, status, paging: body.paging });
     const summary = { cookie, dropdownState, dropdownQ: summarize(dropdownQ), manualQ: summarize(manualQ),
-        unfiltered: unfiltered.map(summarize), cappedMessage,
-        directPage11: { url: beyond.url, status: beyond.status, paging: beyondBody.paging },
-        dropdownP: dropdownP.map(summarize) };
-    console.log('PASS live Cookie TestServer + Razor DOM: dropdown Q, capped unfiltered, dropdown P, manual Q, direct page 11');
+        unfiltered: unfiltered.map(summarize), monthMessage, dropdownP: dropdownP.map(summarize) };
+    console.log('PASS live Cookie TestServer + Razor DOM: month request, RuleItem limits/2sigma, PTS ordinal 3/valid 2, null final point, fixed month axis, details');
 } finally {
     host.stdin.end();
     const { code, signal } = await exit;
