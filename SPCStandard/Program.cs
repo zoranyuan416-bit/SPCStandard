@@ -7,6 +7,7 @@ using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Hosting.WindowsServices;
 using SPCStandard.Data;
+using SPCStandard.Contracts;
 using SPCStandard.Services;
 
 var commands = new[] { "--migrate", "--initialize", "--backup", "--reset-root-password" };
@@ -71,6 +72,10 @@ builder.Services.AddScoped<MachineSpcService>();
 builder.Services.AddScoped<FileImportService>();
 builder.Services.AddScoped<XmlImportService>();
 builder.Services.AddScoped<XmlCollectionService>();
+builder.Services.AddScoped<ProductDayChartBaselineService>();
+builder.Services.AddScoped<ProductDayChartQuery>();
+builder.Services.AddScoped<IProductDayChartBaselineProvider, ProductDayChartBaselineProvider>();
+builder.Services.AddScoped<IProductDayChartRuleService, ProductDayChartRuleService>();
 // 后台任务：一个负责 SPC 过期状态同步，一个负责 UNC 目录 XML 自动采集。
 builder.Services.AddHostedService<ExpirationWorker>();
 builder.Services.AddHostedService<XmlCollectionWorker>();

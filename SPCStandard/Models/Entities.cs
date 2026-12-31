@@ -4,6 +4,9 @@ namespace SPCStandard.Models;
 
 public enum SpcStatus { NotTested, Pass, Fail, Expired, Exempt }
 public enum PartStatus { Active, Damaged, Retired, Lost, Expired }
+// A historical row can pre-date the SN snapshot column.  Keep that state
+// explicit so callers never have to infer an SN from a mutable asset.
+public enum ProductSerialNumberStatus { Unavailable, Missing, Present }
 
 // 基础资料：V1 单现场内部使用，客户/现场保留为组织层级，核心业务从 Machine 开始。
 public class Customer
@@ -19,6 +22,7 @@ public class Site
     public Customer Customer { get; set; } = null!;
     [MaxLength(80)] public string Code { get; set; } = "";
     [MaxLength(200)] public string Name { get; set; } = "";
+    [MaxLength(100)] public string TimeZoneId { get; set; } = "UTC";
 }
 // 机台配置：机台下面配置载台，载台下面配置启用温度；SPC 状态按“载台 + 温度”独立维护。
 public class Machine
@@ -117,6 +121,30 @@ public class SpcSettings
     public int ValidityMinutes { get; set; }
     public int PassWindowMinutes { get; set; } = 10;
 }
+// A frozen statistical baseline.  A new version is appended for every
+// change; EffectiveToUtc is exclusive and all timestamps are UTC.  The key is
+// deliberately explicit so a business target or an XLSX cell can never be
+// mistaken for a control limit.
+public class ProductDayChartBaseline
+{
+    public long Id { get; set; }
+    [MaxLength(200)] public string ProductName { get; set; } = "";
+    [MaxLength(200)] public string TesterName { get; set; } = "";
+    [MaxLength(200)] public string SiteName { get; set; } = "";
+    [MaxLength(200)] public string TestNest { get; set; } = "";
+    public decimal Temperature { get; set; }
+    [MaxLength(200)] public string Parameter { get; set; } = "";
+    [MaxLength(40)] public string Unit { get; set; } = "";
+    public decimal CL { get; set; }
+    public decimal Sigma { get; set; }
+    public int MinimumSamples { get; set; } = 1;
+    [MaxLength(100)] public string Version { get; set; } = "";
+    [MaxLength(400)] public string Source { get; set; } = "";
+    public DateTime EffectiveFromUtc { get; set; }
+    public DateTime? EffectiveToUtc { get; set; }
+    [MaxLength(200)] public string CreatedBy { get; set; } = "";
+    public DateTime CreatedAtUtc { get; set; }
+}
 // 一次上传的总记录：保存来源、接收时间、有效期、整体结果和原始附件。
 public class SpcTest
 {
@@ -126,6 +154,10 @@ public class SpcTest
     public Machine Machine { get; set; } = null!;
     public string MachineCode { get; set; } = "";
     public string MachineName { get; set; } = "";
+    // Snapshot of the site's timezone at receipt time.  Query boundaries are
+    // converted with the requested site timezone, while this value preserves
+    // the source context for historical records.
+    public string SiteTimeZoneId { get; set; } = "UTC";
     public string Actor { get; set; } = "";
     public string RequestId { get; set; } = "";
     public string PayloadHash { get; set; } = "";
@@ -153,6 +185,10 @@ public class SpcStandardPartTest
     public StandardPart StandardPart { get; set; } = null!;
     public string PartCode { get; set; } = "";
     public string PartName { get; set; } = "";
+    // Never project StandardPart.SerialNumber for historical chart data.  New
+    // submissions copy the value here; old rows remain Unavailable.
+    [MaxLength(200)] public string? SerialNumberSnapshot { get; set; }
+    public ProductSerialNumberStatus SerialNumberStatus { get; set; } = ProductSerialNumberStatus.Unavailable;
     public SpcStatus Result { get; set; }
     public List<SpcTestResult> Results { get; set; } = [];
 }

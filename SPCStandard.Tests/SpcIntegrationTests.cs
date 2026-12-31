@@ -3,6 +3,7 @@ using Microsoft.Data.Sqlite;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 using SPCStandard.Data;
+using SPCStandard.Contracts;
 using SPCStandard.Models;
 using SPCStandard.Services;
 
@@ -28,6 +29,9 @@ public partial class SpcIntegrationTests : IAsyncLifetime
         services.AddScoped<AuditService>(); services.AddScoped<AssetService>(); services.AddScoped<RuleService>();
         services.AddScoped<SpcEvaluationService>(); services.AddScoped<SpcTestService>(); services.AddScoped<MachineSpcService>();
         services.AddScoped<XmlImportService>(); services.AddScoped<XmlCollectionService>();
+        services.AddScoped<ProductDayChartQuery>();
+        services.AddScoped<IProductDayChartBaselineProvider, NotConfiguredProductDayChartBaselineProvider>();
+        services.AddScoped<IProductDayChartRuleService, NotConfiguredProductDayChartRuleService>();
         provider = services.BuildServiceProvider();
         await InScope(async sp =>
         {
@@ -37,7 +41,7 @@ public partial class SpcIntegrationTests : IAsyncLifetime
             var batch = new StandardPartBatch { Code = "B", Name = "测试批次" };
             db.Machines.AddRange(new Machine { Code = "M001", Name = "机台1", Site = site }, new Machine { Code = "M002", Name = "机台2", Site = site });
             foreach (var machine in db.ChangeTracker.Entries<Machine>().Select(x => x.Entity).ToArray()) machine.TestNests.Add(new MachineTestNest { Name = "LeftA", Temperatures = [new TestNestTemperature { Temperature = 25 }] });
-            db.Parts.AddRange(new StandardPart { Code = "STD-001", Name = "件1", Batch = batch }, new StandardPart { Code = "STD-002", Name = "件2", Batch = batch });
+            db.Parts.AddRange(new StandardPart { Code = "STD-001", Name = "件1", SerialNumber = "SN-001", Batch = batch }, new StandardPart { Code = "STD-002", Name = "件2", Batch = batch });
             db.TestItems.Add(new SpcTestItem { Code = "ITH", Name = "阈值电流", Unit = "mA" });
             db.Settings.Add(new SpcSettings { ValidityMinutes = 60 }); await db.SaveChangesAsync();
             var rules = sp.GetRequiredService<RuleService>();

@@ -57,7 +57,7 @@ public class ApiTests : IAsyncLifetime
         db.Settings.Add(new SpcSettings { ValidityMinutes = 60 });
         var customer = new Customer { Code = "C", Name = "Client" }; var site = new Site { Code = "S", Name = "Site", Customer = customer };
         db.Machines.Add(new Machine { Code = "M001", Name = "Machine", Site = site, TestNests = [new MachineTestNest { Name = "LeftA", Temperatures = [new TestNestTemperature { Temperature = 25 }] }] });
-        var part = new StandardPart { Code = "STD-001", Name = "Part", Batch = new StandardPartBatch { Code = "B", Name = "Batch" } };
+        var part = new StandardPart { Code = "STD-001", Name = "Part", SerialNumber = "SN-001", Batch = new StandardPartBatch { Code = "B", Name = "Batch" } };
         var item = new SpcTestItem { Code = "ITH", Name = "Current", Unit = "mA" };
         db.Parts.Add(part); db.TestItems.Add(item);
         await db.SaveChangesAsync();
@@ -79,6 +79,109 @@ public class ApiTests : IAsyncLifetime
     {
         Assert.Equal(HttpStatusCode.Unauthorized, (await client.GetAsync("/api/machines/1/spc-status")).StatusCode);
         Assert.Equal(HttpStatusCode.Unauthorized, (await client.GetAsync("/api/spc/tests/1/raw")).StatusCode);
+        Assert.Equal(HttpStatusCode.Unauthorized, (await client.GetAsync("/api/spc/product-day?date=2025-12-01&timeZoneId=UTC")).StatusCode);
+    }
+
+    [Fact]
+    public async Task ProductDayChartUsesCookieAuthAndReturnsStableSnapshotContract()
+    {
+        await Login("operator");
+        client.DefaultRequestHeaders.Add("X-CSRF-TOKEN", Token(await client.GetStringAsync("/Upload")));
+        var body = new
+        {
+            machineName = "Machine",
+            requestId = "product-day-api",
+            testedAt = "2025-12-01T00:00:00+08:00",
+            standardParts = new[] { new { partName = "Part", testNest = "LeftA", results = new[] { new { itemName = "Current", value = 1.5m } } } }
+        };
+        Assert.Equal(HttpStatusCode.OK, (await client.PostAsJsonAsync("/api/spc/tests", body)).StatusCode);
+        var response = await client.GetAsync("/api/spc/product-day?date=2025-12-01&productSn=SN-001&productName=Part&tester=Machine&timeZoneId=China%20Standard%20Time&pageSize=10");
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        var json = await response.Content.ReadFromJsonAsync<System.Text.Json.JsonElement>();
+        Assert.Equal("2025-12-01", json.GetProperty("date").GetString());
+        var group = Assert.Single(json.GetProperty("groups").EnumerateArray());
+        var point = Assert.Single(group.GetProperty("points").EnumerateArray());
+        Assert.Equal("TestedAt", point.GetProperty("timeSource").GetString());
+        Assert.Equal("Present", point.GetProperty("serialNumberStatus").GetString());
+        Assert.Equal(1.5m, point.GetProperty("value").GetDecimal());
+        Assert.Equal("SN-001", json.GetProperty("productSerialNumber").GetString());
+        Assert.Equal("Part", json.GetProperty("productName").GetString());
+        Assert.Equal("NotConfigured", group.GetProperty("controlLine").GetProperty("status").GetString());
+        Assert.Equal("NotCalculated", group.GetProperty("rules").GetProperty("status").GetString());
+    }
+
+    [Fact]
+    public async Task ProductDayChartPageListsDistinctHistoricalSnapshotCandidates()
+    {
+        await Login("operator");
+        await using (var scope = factory.Services.CreateAsyncScope())
+        {
+            var db = scope.ServiceProvider.GetRequiredService<SpcDbContext>();
+            var machine = await db.Machines.Include(x => x.Site).Include(x => x.TestNests).SingleAsync();
+            var part = await db.Parts.SingleAsync();
+            var item = await db.TestItems.SingleAsync();
+            var nest = machine.TestNests.Single();
+            db.Tests.Add(new SpcTest
+            {
+                MachineId = machine.Id,
+                MachineCode = machine.Code,
+                MachineName = machine.Name,
+                SiteTimeZoneId = machine.Site.TimeZoneId,
+                Actor = "page-test",
+                RequestId = "historical-candidate",
+                PayloadHash = "historical-candidate-hash",
+                Source = "page-test",
+                ReceiptOrder = 1,
+                ReceivedAt = new DateTime(2025, 12, 1, 0, 0, 0, DateTimeKind.Utc),
+                TestedAt = new DateTime(2025, 12, 1, 0, 0, 0, DateTimeKind.Utc),
+                ValidityMinutes = 60,
+                ExpireAt = new DateTime(2025, 12, 1, 1, 0, 0, DateTimeKind.Utc),
+                Result = SpcStatus.Pass,
+                Parts = [new SpcStandardPartTest
+                {
+                    TestNestId = nest.Id,
+                    TestNestName = nest.Name,
+                    Temperature = 25,
+                    StandardPartId = part.Id,
+                    PartCode = part.Code,
+                    PartName = "HistoricalOnly",
+                    SerialNumberSnapshot = "SN-HISTORICAL",
+                    SerialNumberStatus = ProductSerialNumberStatus.Present,
+                    Result = SpcStatus.Pass,
+                    Results = [new SpcTestResult
+                    {
+                        ItemCode = item.Code,
+                        ItemName = item.Name,
+                        Unit = item.Unit,
+                        Actual = 1.5m,
+                        Target = 1.5m,
+                        Lower = 1,
+                        Upper = 2,
+                        Result = SpcStatus.Pass,
+                        Message = "page-test"
+                    }]
+                }]
+            });
+            await db.SaveChangesAsync();
+        }
+
+        var html = await client.GetStringAsync("/ProductDayChart");
+        Assert.Contains("id=\"pd-product\"", html);
+        Assert.Contains("id=\"pd-product-input\"", html);
+        Assert.Contains("value=\"HistoricalOnly\"", html);
+        Assert.Contains("value=\"HistoricalOnly\">HistoricalOnly", html);
+    }
+
+    [Fact]
+    public async Task ProductDayChartRejectsMalformedAndUnrepresentableDatesAsBadRequest()
+    {
+        await Login("operator");
+        var maxDate = await client.GetAsync("/api/spc/product-day?date=9999-12-31&timeZoneId=UTC");
+        var malformed = await client.GetAsync("/api/spc/product-day?date=not-a-date&timeZoneId=UTC");
+
+        Assert.Equal(HttpStatusCode.BadRequest, maxDate.StatusCode);
+        Assert.Equal(HttpStatusCode.BadRequest, malformed.StatusCode);
+        Assert.DoesNotContain("服务处理失败", await maxDate.Content.ReadAsStringAsync());
     }
     [Fact] public async Task OperatorCannotManageUsersOrWriteRules()
     {
