@@ -45,7 +45,16 @@ async function openPage() {
     const { window } = dom;
     window.HTMLElement.prototype.scrollTo = () => {};
     window.HTMLDialogElement.prototype.showModal = function () { this.open = true; };
-    window.HTMLDialogElement.prototype.close = function () { this.open = false; };
+    const closedDialogs = [];
+    window.HTMLDialogElement.prototype.close = function () {
+        if (!this.open) return;
+        this.open = false;
+        closedDialogs.push(this);
+    };
+    // Deliver the queued native close event after any immediate reopen.
+    function flushDialogCloseEvents() {
+        for (const dialog of closedDialogs.splice(0)) dialog.dispatchEvent(new window.Event('close'));
+    }
     window.ResizeObserver = class {
         constructor(callback) { this.callback = callback; }
         observe(target) { this.callback([{ target, contentRect: { width: 640, height: 208 } }]); }
@@ -97,7 +106,7 @@ async function openPage() {
         return requests.slice(before);
     }
 
-    return { dom, html, status, document, form, select, input, candidates, submit,
+    return { dom, html, status, document, form, select, input, candidates, submit, flushDialogCloseEvents,
         change: (element, event) => element.dispatchEvent(new window.Event(event, { bubbles: true })) };
 }
 
@@ -216,6 +225,21 @@ try {
     assert.match(monthMessage, /Loaded 4 \/ 4 points \(1 pages\)/);
     assert.match(page.document.querySelector('.pd-plot svg').textContent, /31/);
 
+    const dialog = page.document.querySelector('#pd-details');
+    const closeReview = dialog.querySelector('button[autofocus]');
+    const reviewLinks = () => [...dialog.querySelectorAll('tbody a[href]')];
+    const reviewState = () => ({ open: dialog.open, title: dialog.querySelector('#pd-detail-title').textContent,
+        rows: dialog.querySelectorAll('tbody tr').length, links: reviewLinks().map(link => link.getAttribute('href')) });
+    assert.equal(dialog.getAttribute('aria-labelledby'), 'pd-detail-title');
+    const [firstReview, secondReview] = page.document.querySelectorAll('.pd-panel .pd-review');
+    firstReview.click();
+    closeReview.click();
+    secondReview.click();
+    const switchedBeforeEvent = reviewState();
+    page.flushDialogCloseEvents();
+    const switchedAfterEvent = reviewState();
+    console.log('Review card switch:', JSON.stringify({ switchedBeforeEvent, switchedAfterEvent }));
+
     page.select.value = 'P';
     page.change(page.select, 'change');
     const dropdownP = await page.submit();
@@ -264,10 +288,18 @@ try {
     page.document.querySelectorAll('.pd-panel .pd-forward')[0].click();
     assert.match(page.document.querySelector('.pd-panel output').textContent, /3 \/ 3.*31\/12\/2026.*Missing/);
     assert.equal(panel.querySelector('.pd-point-details').getAttribute('href'), '/Test?id=20001&resultId=20001#result-20001');
-    page.document.querySelector('.pd-panel .pd-review').click();
-    assert.equal(page.document.querySelectorAll('.pd-scroll tbody tr').length, 3);
-    page.document.querySelector('#pd-details > header button').click();
+    panel.querySelector('.pd-review').click();
+    const populatedReview = reviewState();
+    assert.equal(populatedReview.rows, 3);
+    // Model the cancelable dialog event sent by native Escape.
+    const cancel = new page.dom.window.Event('cancel', { cancelable: true });
+    if (dialog.dispatchEvent(cancel)) dialog.close();
+    const closedReview = reviewState();
 
+    panel.querySelector('.pd-review').click();
+    const oldLink = reviewLinks()[0];
+    oldLink.focus();
+    assert.equal(page.document.activeElement, oldLink);
     page.form.elements.month.value = '2026-01';
     page.change(page.form.elements.month, 'input');
     const emptyMonthRequests = await page.submit();
@@ -278,6 +310,16 @@ try {
     assert.deepEqual([...page.document.querySelectorAll('.pd-empty-month svg text')].map(node => node.textContent).filter(Boolean).slice(-1), ['31']);
     assert.equal(page.document.querySelectorAll('.pd-empty-month .pd-dot, .pd-empty-month .pd-rules, .pd-empty-month .pd-pts-info').length, 0);
     assert.match(page.document.querySelector('#pd-message').textContent, /No matching records for this month/);
+    const emptyReview = reviewState();
+    assert.equal(dialog.querySelector('#pd-detail-info').textContent, '');
+    assert.equal(dialog.querySelector('.pd-detail-rules').childElementCount, 0);
+    assert.equal(dialog.querySelector('.pd-detail-overall').textContent, '');
+    oldLink.focus();
+    const oldLinkConnected = oldLink.isConnected;
+    const oldLinkFocused = page.document.activeElement === oldLink;
+    console.log('Review close and empty month:', JSON.stringify({ populatedReview, closedReview, emptyReview,
+        oldLinkConnected, oldLinkFocused, request: emptyMonthRequests[0].url, status: emptyMonthRequests[0].status,
+        groups: emptyMonthRequests[0].body.groups }));
 
     page.form.elements.month.value = month;
     page.change(page.form.elements.month, 'input');
@@ -286,6 +328,18 @@ try {
     assert.equal(page.document.querySelectorAll('.pd-empty-month').length, 0);
     assert.equal(page.document.querySelectorAll('.pd-panel').length, 1);
     assert.equal(page.document.querySelectorAll('.pd-panel .pd-dot').length, 2);
+    page.document.querySelector('.pd-panel .pd-review').click();
+    page.flushDialogCloseEvents();
+    assert.deepEqual(reviewState(), populatedReview);
+
+    const emptyDialog = { open: false, title: '', rows: 0, links: [] };
+    assert.deepEqual(closedReview, emptyDialog);
+    assert.deepEqual(emptyReview, emptyDialog);
+    assert.equal(oldLinkConnected, false);
+    assert.equal(oldLinkFocused, false);
+    assert.match(switchedBeforeEvent.title, /Other value/);
+    assert.ok(switchedBeforeEvent.links.includes('/Test?id=20001&resultId=20002#result-20002'));
+    assert.deepEqual(switchedAfterEvent, switchedBeforeEvent);
 
     page.input.value = 'Q';
     page.change(page.input, 'input');

@@ -742,6 +742,18 @@
         overall.title = statusTitle(overallStatusFor(control));
     }
 
+    function closeReview() {
+        details.close();
+        // Clear synchronously: a queued close event can arrive after another review opens.
+        byId('pd-detail-title').textContent = '';
+        byId('pd-detail-info').textContent = '';
+        details.querySelector('.pd-detail-rules').replaceChildren();
+        const overall = details.querySelector('.pd-detail-overall');
+        overall.textContent = '';
+        overall.removeAttribute('title');
+        details.querySelector('tbody').replaceChildren();
+    }
+
     function review(panel, day, clock, title) {
         byId('pd-detail-title').textContent = `${title} · ${panel.parameter} ${panel.unit}`;
         byId('pd-detail-info').textContent = `${day.date} · ${clock.zone} · ${text('基线来源', 'Baseline source')}: ${display(panel.baseline?.source)} · ${text('版本', 'Version')}: ${display(panel.baseline?.version)} · ${text('有效日点数', 'Valid day points')}: ${display(panel.valid)} / ${panel.points.length}`;
@@ -871,7 +883,7 @@
     function clearCharts() {
         for (const observer of observers) observer.disconnect();
         observers.length = 0;
-        details.close();
+        closeReview();
         results.replaceChildren();
         warning.hidden = true;
     }
@@ -999,7 +1011,10 @@
         }
     });
     form.addEventListener('reset', () => { monthEdited = false; productSource = 'select'; clearResults(); });
-    details.querySelector('button').addEventListener('click', () => details.close());
-    details.addEventListener('close', () => details.querySelector('tbody').replaceChildren());
+    details.querySelector('button').addEventListener('click', closeReview);
+    details.addEventListener('cancel', event => {
+        event.preventDefault();
+        closeReview();
+    });
     form.querySelector('[type=submit]').disabled = false;
 })();
