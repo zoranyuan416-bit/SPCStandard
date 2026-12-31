@@ -31,7 +31,7 @@ public partial class SpcIntegrationTests : IAsyncLifetime
         services.AddScoped<XmlImportService>(); services.AddScoped<XmlCollectionService>();
         services.AddScoped<ProductDayChartQuery>();
         services.AddScoped<IProductDayChartBaselineProvider, NotConfiguredProductDayChartBaselineProvider>();
-        services.AddScoped<IProductDayChartRuleService, NotConfiguredProductDayChartRuleService>();
+        services.AddScoped<IProductDayChartRuleService, ProductDayChartRuleService>();
         provider = services.BuildServiceProvider();
         await InScope(async sp =>
         {

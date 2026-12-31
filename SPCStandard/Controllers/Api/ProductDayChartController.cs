@@ -9,7 +9,7 @@ namespace SPCStandard.Controllers.Api;
 public sealed class ProductDayChartController(ProductDayChartQuery query) : ControllerBase
 {
     /// <summary>
-    /// Returns all chart points for one site-local day.  The query is read
+    /// Returns chart points for one site-local day or calendar month. The query is read
     /// only and uses the same application cookie authorization as the other
     /// SPC APIs.
     /// </summary>
@@ -30,17 +30,20 @@ public sealed class ProductDayChartController(ProductDayChartQuery query) : Cont
         [FromQuery] int page = 1,
         [FromQuery] int pageSize = ProductDayChartContracts.DefaultPageSize,
         [FromQuery] int maxPoints = ProductDayChartContracts.MaxPoints,
-        CancellationToken ct = default)
+        CancellationToken ct = default,
+        [FromQuery] int? year = null,
+        [FromQuery] int? month = null)
     {
-        if (!date.HasValue) throw new BusinessException("必须提供date站点日期（yyyy-MM-dd）。", 400);
+        if (date.HasValue && (year.HasValue || month.HasValue))
+            throw new BusinessException("date 和 year/month 不能同时提供。", 400);
         var requestedSn = string.IsNullOrWhiteSpace(productSn) ? sn : productSn;
         var requestedProduct = string.IsNullOrWhiteSpace(productName)
             ? string.IsNullOrWhiteSpace(product) ? string.IsNullOrWhiteSpace(partName) ? part : partName : product
             : productName;
         var requestedMachine = string.IsNullOrWhiteSpace(tester) ? machine : tester;
         var requestedZone = string.IsNullOrWhiteSpace(timeZoneId) ? siteTimeZone : timeZoneId;
-        var request = new ProductDayChartQueryRequest(requestedSn, requestedMachine, date.Value,
-            requestedZone?.Trim() ?? "", page, pageSize, maxPoints, requestedProduct);
+        var request = new ProductDayChartQueryRequest(requestedSn, requestedMachine, date.GetValueOrDefault(),
+            requestedZone?.Trim() ?? "", page, pageSize, maxPoints, requestedProduct, year, month);
         return Ok(await query.QueryAsync(request, ct));
     }
 }

@@ -15,8 +15,7 @@ const html = `<!doctype html>
 <html lang="en-US"><head></head><body>
 <form id="pd-query" data-api="/api/spc/product-day" data-test="/Test" data-page-size="2000" data-max-points="20000">
   <select name="tester"><option value="" data-zone="UTC">All</option><option value="Tester A" data-zone="UTC">Tester A</option></select>
-  <input name="sn" value="">
-  <input name="date" type="date" value="2026-12-30" required>
+  <input name="month" type="month" value="2026-12" required>
   <select name="timeZoneId" required><option value="UTC" data-iana="UTC" data-today="2026-12-30" selected>UTC</option></select>
   <fieldset class="pd-parameters">
     <input id="pd-all" type="radio" name="item" value="" checked><label for="pd-all">All</label>
@@ -32,15 +31,15 @@ const html = `<!doctype html>
 <div id="pd-results" aria-busy="false"></div>
  <template id="pd-panel"><article class="pd-card pd-panel">
    <header><h2></h2><button type="button" class="pd-review">Review points</button></header>
-   <table class="pd-limits"><tbody><tr><th></th><td></td><td></td><td></td><td></td><td></td><td></td></tr></tbody></table>
+   <table class="pd-limits"><tbody><tr><th></th><td></td><td></td><td></td><td></td><td></td><td></td><td></td><td></td></tr></tbody></table>
    <div class="pd-baseline"></div>
    <dl class="pd-control-meta"><div><dt>Version</dt><dd data-field="version"></dd></div><div><dt>Effective</dt><dd data-field="effective"></dd></div><div><dt>Source</dt><dd data-field="source"></dd></div><div><dt>matchKey</dt><dd data-field="matchKey"></dd></div></dl>
    <ol class="pd-segments"></ol><div class="pd-legend"></div><div class="pd-plot"></div>
    <div class="pd-inspect"><button type="button" class="pd-back">‹</button><output></output><button type="button" class="pd-forward">›</button></div>
-    <dl class="pd-rules"><div data-rule="rule1"><dt><span>Rule 1</span><small class="pd-rule-condition"></small></dt><dd><span class="pd-rule-status"></span><ul class="pd-rule-hits"></ul></dd></div><div data-rule="rule3"><dt><span>Rule 3</span><small class="pd-rule-condition"></small></dt><dd><span class="pd-rule-status"></span><ul class="pd-rule-hits"></ul></dd></div><div data-rule="rule8"><dt><span>Rule 8</span><small class="pd-rule-condition"></small></dt><dd><span class="pd-rule-status"></span><ul class="pd-rule-hits"></ul></dd></div><div data-rule="pts"><dt>PTS</dt><dd><span class="pd-rule-status"></span></dd></div><div data-rule="status"><dt>Status</dt><dd><span class="pd-rule-status"></span></dd></div></dl>
+     <dl class="pd-rules"><div data-rule="rule1"><dt><span>Rule 1</span><small class="pd-rule-condition"></small><small class="pd-rule-coverage"></small></dt><dd><span class="pd-rule-status"></span><ul class="pd-rule-hits"></ul></dd></div><div data-rule="rule3"><dt><span>Rule 3</span><small class="pd-rule-condition"></small><small class="pd-rule-coverage"></small></dt><dd><span class="pd-rule-status"></span><ul class="pd-rule-hits"></ul></dd></div><div data-rule="rule8"><dt><span>Rule 8</span><small class="pd-rule-condition"></small><small class="pd-rule-coverage"></small></dt><dd><span class="pd-rule-status"></span><ul class="pd-rule-hits"></ul></dd></div><div data-rule="pts"><dt>PTS</dt><dd><span class="pd-rule-status"></span></dd></div><div data-rule="status"><dt>Status</dt><dd><span class="pd-rule-status"></span></dd></div></dl>
     <section class="pd-rule-overview" hidden><h3>Rule summary</h3><ul class="pd-rule-overview-list"></ul><p class="pd-rule-overall"></p></section>
    <a class="pd-point-details" hidden>Open selected point's test details</a>
-   <dl class="pd-pts-info"><div><dt>PTS sequence</dt><dd data-field="sequence"></dd></div><div><dt>Valid points</dt><dd data-field="validPointCount"></dd></div><div><dt>PTS source</dt><dd data-field="source"></dd></div><div><dt>Last valid point</dt><dd data-field="lastPoint"></dd></div><div><dt>Placeholder</dt><dd data-field="placeholder"></dd></div></dl>
+    <dl class="pd-pts-info"><div><dt>PTS original daily ordinal</dt><dd data-field="sequence"></dd></div><div><dt>Valid day points</dt><dd data-field="validPointCount"></dd></div><div><dt>PTS source</dt><dd data-field="source"></dd></div><div><dt>Last valid point</dt><dd data-field="lastPoint"></dd></div><div><dt>Placeholder</dt><dd data-field="placeholder"></dd></div></dl>
    <p class="pd-note" hidden></p>
  </article></template>
  <dialog id="pd-details"><button type="button">Close</button><p id="pd-detail-title"></p><p id="pd-detail-info"></p><section class="pd-detail-rule-overview"><h3>Detail rule status</h3><dl class="pd-detail-rules"></dl><p class="pd-detail-overall"></p></section><div class="pd-scroll"><table><tbody></tbody></table></div></dialog>
@@ -56,7 +55,7 @@ const point = (resultId, value, second) => ({
 });
 
 const rules = {
-    rule1: 'Calculated', rule3: 'NotConfigured', rule8: 'NotConfigured',
+    rule1: 'Calculated', rule3: 'NotConfigured', rule8: 'NotConfigured', overallStatus: 'Pass',
     pts: 'Calculated', status: 'Calculated', message: null,
     rule1HitEnd: { resultId: 102, sequence: 2, curveTime: '2026-12-30T01:00:00Z', baselineVersion: 'v1' },
     rule1Hits: [{ resultId: 102, sequence: 2, curveTime: '2026-12-30T01:00:00Z', baselineVersion: 'v1' }],
@@ -73,19 +72,19 @@ const response = ({ status = 'Ready', sigma = true } = {}) => {
         matchKey: 'P|Tester A|Site A|Nest A|25|PCE|%'
     };
     if (sigma) {
-        // These are intentionally supplied by a simulated response. The real
-        // ProductDayChartControlLine DTO currently has no sigma properties.
         controlLine.lower1Sigma = 4;
         controlLine.upper1Sigma = 6;
+        controlLine.lower2Sigma = 3;
+        controlLine.upper2Sigma = 7;
     }
     return {
-        date: '2026-12-30', timeZoneId: 'UTC',
-        fromUtc: '2026-12-30T00:00:00Z', toUtcExclusive: '2026-12-31T00:00:00Z',
+        year: 2026, month: 12, date: '2026-12-01', timeZoneId: 'UTC',
+        fromUtc: '2026-12-01T00:00:00Z', toUtcExclusive: '2027-01-01T00:00:00Z',
         productSerialNumber: null,
         paging: { page: 1, pageSize: 2000, totalPoints: 2, returnedPoints: 2, hasNextPage: false, truncated: false, nextPage: null },
         groups: [{ machineName: 'Tester A', siteName: 'Site A', testNest: 'Nest A', temperature: 25,
             parameter: 'PCE', unit: '%', points: [point(101, 0, 0), point(102, 5, 1)], controlLine, rules,
-            productName: null, controlLineSegments: [{ fromUtc: '2026-12-30T00:00:00Z', toUtcExclusive: null, controlLine }],
+            productName: null, controlLineSegments: [{ fromUtc: '2026-12-01T00:00:00Z', toUtcExclusive: null, controlLine }],
             pts: rules.ptsInfo, validPointCount: 2 }]
     };
 };
@@ -145,30 +144,35 @@ async function render(body, { expectedRequests = 1, setupBefore = null, setupAft
 
 const colors = {
     value: '#105bc4', cl: '#218136', ucl: '#ce263a', lcl: '#ce263a',
-    upper1Sigma: '#c05a03', lower1Sigma: '#c05a03'
+    upper1Sigma: '#c05a03', lower1Sigma: '#c05a03', upper2Sigma: '#7b4ab8', lower2Sigma: '#7b4ab8'
 };
-const labels = ['Value', 'CL', 'UCL', 'LCL', 'Upper 1σ', 'Lower 1σ'];
-const values = { cl: '5', ucl: '8', lcl: '2', upper1Sigma: '6', lower1Sigma: '4' };
+const labels = ['Value', 'CL', 'UCL', 'LCL', 'Upper 1σ', 'Lower 1σ', 'Upper 2σ', 'Lower 2σ'];
+const values = { cl: '5', ucl: '8', lcl: '2', upper1Sigma: '6', lower1Sigma: '4', upper2Sigma: '7', lower2Sigma: '3' };
 
 const configured = await render(response());
 const configuredPanel = configured.document.querySelector('.pd-panel');
 assert.ok(configuredPanel, 'configured groups response should render a panel');
+const configuredRequest = new URL(configured.requests[0].url, 'https://isolated.invalid');
+assert.equal(configuredRequest.searchParams.get('year'), '2026');
+assert.equal(configuredRequest.searchParams.get('month'), '12');
+assert.equal(configuredRequest.searchParams.has('date'), false);
+assert.equal(configuredRequest.searchParams.has('sn'), false);
 assert.deepEqual([...configuredPanel.querySelectorAll('.pd-limits tbody tr > *')].map(cell => cell.textContent),
-    ['PCE %', '8', '5', '2', '1', '6', '4']);
+    ['PCE %', '8', '5', '2', '1', '6', '4', '7', '3']);
 assert.deepEqual([...configuredPanel.querySelectorAll('.pd-legend span')].map(entry => entry.textContent), labels);
 const configuredSvg = configuredPanel.querySelector('.pd-plot svg');
-assert.equal(configuredSvg.querySelectorAll('.pd-line').length, 6, 'value plus five configured lines should render');
+assert.equal(configuredSvg.querySelectorAll('.pd-line').length, 8, 'value plus seven configured lines should render');
 for (const key of Object.keys(colors)) {
     const chartLine = configuredSvg.querySelector(`.${'pd-' + key}`);
     const legendLine = [...configuredPanel.querySelectorAll('.pd-legend span')]
-        .find(entry => entry.textContent === labels[['value', 'cl', 'ucl', 'lcl', 'upper1Sigma', 'lower1Sigma'].indexOf(key)])
-        ?.querySelector('line');
+        .find(entry => entry.textContent === labels[['value', 'cl', 'ucl', 'lcl', 'upper1Sigma', 'lower1Sigma', 'upper2Sigma', 'lower2Sigma'].indexOf(key)])
+         ?.querySelector('line');
     assert.ok(chartLine, `SVG should contain ${key}`);
     assert.ok(legendLine, `legend should contain ${key}`);
     assert.equal(chartLine.getAttribute('stroke'), colors[key], `${key} SVG color`);
     assert.equal(legendLine.getAttribute('stroke'), colors[key], `${key} legend color`);
      if (key !== 'value') assert.match(chartLine.querySelector('title').textContent,
-        new RegExp(`^${labels[['value', 'cl', 'ucl', 'lcl', 'upper1Sigma', 'lower1Sigma'].indexOf(key)]}: ${values[key]} ·`), `${key} SVG value`);
+         new RegExp(`^${labels[['value', 'cl', 'ucl', 'lcl', 'upper1Sigma', 'lower1Sigma', 'upper2Sigma', 'lower2Sigma'].indexOf(key)]}: ${values[key]} ·`), `${key} SVG value`);
     const computed = configured.dom.window.getComputedStyle(chartLine).stroke;
     assert.ok(computed === colors[key] || computed.includes(colors[key]), `${key} stylesheet color: ${computed}`);
 }
@@ -193,7 +197,7 @@ const hitLine = (version, source, cl, sigma, fromUtc, toUtcExclusive = null) => 
 });
 const hitRules = {
     rule1: 'Calculated', rule3: 'Calculated', rule8: 'NotEnoughData', pts: 'Calculated',
-    status: 'NotEnoughData', message: '部分规则缺少连续的有效日内点位。未显示为通过。',
+    status: 'NotEnoughData', overallStatus: 'NotEnoughData', message: '部分规则缺少连续的有效日内点位。未显示为通过。',
     rule1HitEnd: null, rule3HitEnd: { resultId: 31006, sequence: 6,
         curveTime: '2026-12-30T05:00:00Z', baselineVersion: 'hit-v1' }, rule8HitEnd: null,
     rule1Hits: [], rule3Hits: [{ resultId: 31006, sequence: 6,
@@ -220,7 +224,6 @@ ruleHitResponse.groups[0] = {
 };
 const ruleHit = await render(ruleHitResponse, {
     setupBefore: window => {
-        window.document.querySelector('[name="sn"]').value = 'SN-HIT';
         window.document.querySelector('#pd-product-input').value = 'P-HIT';
     }
 });
@@ -232,11 +235,11 @@ assert.equal(ruleHitPanel.querySelector('[data-rule="rule3"] .pd-rule-status').t
 assert.match(ruleHitPanel.querySelector('[data-rule="rule3"] .pd-rule-hits').textContent, /Result 31006 · #6/);
 assert.equal(ruleHitPanel.querySelector('[data-rule="rule8"] .pd-rule-status').textContent, 'Not enough data');
 assert.match(ruleHitPanel.querySelector('[data-rule="rule8"] .pd-rule-condition')?.textContent || '',
-    /Eight consecutive valid points, each strictly outside the ±1σ band, with points on both sides.*Insufficient samples.*Total valid points: 7/);
+    /Eight consecutive valid points strictly outside the ±1σ band; points on the same side also count.*Insufficient samples.*Total valid points: 7/);
 assert.equal(ruleHitPanel.querySelector('[data-rule="status"] .pd-rule-status').textContent, 'Not enough data');
 assert.equal(ruleHitPanel.querySelector('[data-rule="status"] dd').title, 'NotEnoughData');
 assert.match(ruleHitPanel.querySelector('.pd-rule-overview')?.textContent || '', /Rule 3.*Result 31006.*Rule 8.*Not enough data/s);
-const englishReason = 'Overall status: Not enough data · Some rules lack consecutive valid points for the day. No pass is reported.';
+const englishReason = 'Overall status: Not enough data · Rule status: Not enough data · Some rules lack consecutive valid points for the selected month. No pass is reported.';
 assert.equal(ruleHitPanel.querySelector('.pd-rule-overall').textContent, englishReason);
 assert.doesNotMatch(ruleHitPanel.querySelector('.pd-note').textContent, /\p{Script=Han}/u);
 const pointDetails = ruleHitPanel.querySelector('.pd-point-details');
@@ -257,22 +260,21 @@ assert.equal(ruleHit.document.activeElement, pointDetails);
 assert.equal(pointDetails.getAttribute('href'), '/Test?id=30005&resultId=31005#result-31005');
 ruleHitPanel.querySelector('.pd-review').click();
 assert.match(ruleHit.document.querySelector('.pd-detail-rules')?.textContent || '', /Rule 3.*Result 31006.*#6/s);
-assert.match(ruleHit.document.querySelector('.pd-detail-rules')?.textContent || '', /Rule 8.*Not enough data.*with points on both sides.*Total valid points: 7/s);
+assert.match(ruleHit.document.querySelector('.pd-detail-rules')?.textContent || '', /Rule 8.*Not enough data.*points on the same side also count.*Total valid points: 7/s);
 assert.equal(ruleHit.document.querySelector('.pd-detail-overall').textContent, englishReason);
 assert.equal(ruleHit.document.querySelector('.pd-scroll tbody tr:nth-child(6) a').getAttribute('href'), openUrls[0]);
 const ruleHitZh = await render(ruleHitResponse, {
     setupBefore: window => {
         window.document.documentElement.lang = 'zh-CN';
-        window.document.querySelector('[name="sn"]').value = 'SN-HIT';
         window.document.querySelector('#pd-product-input').value = 'P-HIT';
     }
 });
 const ruleHitZhPanel = ruleHitZh.document.querySelector('.pd-panel');
 assert.match(ruleHitZhPanel.querySelector('[data-rule="rule3"] .pd-rule-condition').textContent, /连续 6 个有效点严格单调/);
 assert.match(ruleHitZhPanel.querySelector('[data-rule="rule8"] .pd-rule-condition').textContent,
-    /连续 8 个有效点，每点严格位于 ±1σ 区间外，且上下两侧均有点.*有效点总数：7/);
+    /连续 8 个有效点严格位于 ±1σ 区间外，同侧点也计入.*有效点总数：7/);
 ruleHitZhPanel.querySelector('.pd-review').click();
-assert.match(ruleHitZh.document.querySelector('.pd-detail-rules').textContent, /结果 31006 · #6.*上下两侧均有点.*有效点总数：7/s);
+assert.match(ruleHitZh.document.querySelector('.pd-detail-rules').textContent, /结果 31006 · #6.*同侧点也计入.*有效点总数：7/s);
 assert.match(ruleHitZh.document.querySelector('.pd-detail-overall').textContent, /总体状态: 数据不足.*部分规则缺少连续的有效日内点位/);
 console.log('PASS captured Cookie response DOM: EN/ZH Rule 8 and overall reason, Rule 3 #6, mouse link and keyboard point selection');
 for (const { document } of [ruleHit, ruleHitZh]) {
@@ -294,7 +296,7 @@ assert.equal(invalidLinkNode.getAttribute('href'), '/Test?id=102');
 const configuredWithoutSigma = await render(response({ sigma: false }));
 const noSigmaPanel = configuredWithoutSigma.document.querySelector('.pd-panel');
 assert.deepEqual([...noSigmaPanel.querySelectorAll('.pd-limits tbody tr > *')].map(cell => cell.textContent),
-    ['PCE %', '8', '5', '2', '1', '—', '—'], 'actual DTO shape keeps missing sigma bands as unavailable');
+    ['PCE %', '8', '5', '2', '1', '—', '—', '—', '—'], 'missing sigma bands remain unavailable');
 assert.deepEqual([...noSigmaPanel.querySelectorAll('.pd-legend span')].map(entry => entry.textContent), ['Value', 'CL', 'UCL', 'LCL']);
 assert.equal(noSigmaPanel.querySelectorAll('.pd-plot .pd-upper1Sigma, .pd-plot .pd-lower1Sigma').length, 0);
 assert.match(noSigmaPanel.querySelector('.pd-note').textContent, /response does not provide complete/);
@@ -303,11 +305,12 @@ const unconfigured = await render(response({ status: 'NotConfigured', sigma: tru
 const unconfiguredPanel = unconfigured.document.querySelector('.pd-panel');
 assert.equal(unconfiguredPanel.querySelector('.pd-baseline').title, 'NotConfigured');
 assert.deepEqual([...unconfiguredPanel.querySelectorAll('.pd-limits tbody tr > *')].map(cell => cell.textContent),
-    ['PCE %', '—', '—', '—', '—', '—', '—'], 'unconfigured status cannot expose supplied numbers');
+    ['PCE %', '—', '—', '—', '—', '—', '—', '—', '—'], 'unconfigured status cannot expose supplied numbers');
 assert.deepEqual([...unconfiguredPanel.querySelectorAll('.pd-legend span')].map(entry => entry.textContent), ['Value']);
 assert.equal(unconfiguredPanel.querySelectorAll('.pd-plot .pd-line').length, 1, 'unconfigured chart has only Value');
 assert.deepEqual([...unconfiguredPanel.querySelectorAll('.pd-rules dd')].map(cell => cell.title),
     ['Calculated', 'NotConfigured', 'NotConfigured', 'Calculated', 'Calculated']);
+assert.match(unconfiguredPanel.querySelector('.pd-rule-overall').textContent, /Overall status: Pass.*Rule status: Calculated/);
 assert.match(unconfiguredPanel.querySelector('[data-rule="rule3"] .pd-rule-condition').textContent, /Not configured/);
 assert.match(unconfiguredPanel.querySelector('.pd-rule-overview').textContent, /Rule 3.*Not configured/);
 assert.match(unconfiguredPanel.querySelector('[data-rule="rule3"] .pd-rule-condition').textContent, /Not configured/);
@@ -369,7 +372,7 @@ assert.equal(sixFourteen.document.querySelectorAll('[data-rule="rule8"] .pd-rule
 const unknown = response();
 unknown.groups[0].controlLine.status = 'FutureStatus';
 unknown.groups[0].controlLineSegments[0].controlLine.status = 'FutureStatus';
-unknown.groups[0].rules = { ...rules, rule1: 'FutureStatus', rule3: 'FutureStatus', rule8: 'FutureStatus', pts: 'FutureStatus', status: 'FutureStatus' };
+unknown.groups[0].rules = { ...rules, rule1: 'FutureStatus', rule3: 'FutureStatus', rule8: 'FutureStatus', pts: 'FutureStatus', status: 'FutureStatus', overallStatus: null };
 unknown.groups[0].pts = { ...rules.ptsInfo, source: 'FuturePtsSource' };
 unknown.groups[0].points[0].result = 'FuturePointResult';
 const unknownRendered = await render(unknown);
@@ -407,7 +410,38 @@ noData.groups = [];
 noData.paging = { page: 1, pageSize: 2000, totalPoints: 0, returnedPoints: 0, hasNextPage: false, truncated: false, nextPage: null };
 const noDataRendered = await render(noData);
 assert.equal(noDataRendered.document.querySelectorAll('.pd-panel').length, 0, 'empty response has no synthetic chart panel');
+assert.equal(noDataRendered.document.querySelectorAll('.pd-empty-month').length, 1, 'empty response has one date-axis shell');
+assert.deepEqual([...noDataRendered.document.querySelectorAll('.pd-empty-month svg text')].map(node => node.textContent).filter(Boolean).slice(0, 2),
+    ['01', '06'], 'empty December axis starts with the first day');
+assert.equal([...noDataRendered.document.querySelectorAll('.pd-empty-month svg text')].at(-1).textContent, '31',
+    'empty December axis ends at the real month end');
+assert.equal(noDataRendered.document.querySelectorAll('.pd-empty-month .pd-dot').length, 0);
+assert.equal(noDataRendered.document.querySelectorAll('.pd-empty-month .pd-rules, .pd-empty-month .pd-pts-info, .pd-empty-month .pd-limits').length, 0);
 assert.match(noDataRendered.document.querySelector('#pd-message').textContent, /No matching records/);
+
+const emptyMonth = (year, month) => {
+    const body = response();
+    const key = `${year}-${String(month).padStart(2, '0')}`;
+    const next = new Date(Date.UTC(year, month, 1)).toISOString().slice(0, 10);
+    body.year = year;
+    body.month = month;
+    body.date = `${key}-01`;
+    body.fromUtc = `${key}-01T00:00:00Z`;
+    body.toUtcExclusive = `${next}T00:00:00Z`;
+    body.groups = [];
+    body.paging = { page: 1, pageSize: 2000, totalPoints: 0, returnedPoints: 0, hasNextPage: false, truncated: false, nextPage: null };
+    return body;
+};
+for (const [year, month, last] of [[2026, 2, '28'], [2028, 2, '29'], [2026, 4, '30'], [2026, 12, '31']]) {
+    const key = `${year}-${String(month).padStart(2, '0')}`;
+    const rendered = await render(emptyMonth(year, month), {
+        setupBefore: window => { window.document.querySelector('[name="month"]').value = key; }
+    });
+    const labels = [...rendered.document.querySelectorAll('.pd-empty-month svg text')].map(node => node.textContent).filter(Boolean);
+    assert.equal(labels[0], '01', `${key} axis starts at 01`);
+    assert.equal(labels.at(-1), last, `${key} axis ends at ${last}`);
+    assert.equal(rendered.document.querySelectorAll('.pd-empty-month .pd-dot').length, 0, `${key} has no fabricated points`);
+}
 
 const unauthorized = await render(response(), { responseStatus: 401 });
 assert.equal(unauthorized.document.querySelector('#pd-login').hidden, false, '401 response exposes sign-in action');
@@ -415,27 +449,25 @@ assert.match(unauthorized.document.querySelector('#pd-message').textContent, /Se
 
 const dropdown = await render(search => productResponse(search.get('productName')), {
     setupBefore: window => {
-        window.document.querySelector('[name="sn"]').value = 'SN-A';
         window.document.querySelector('#pd-product').value = 'P';
     }
 });
 const dropdownRequest = new URL(dropdown.requests[0].url, 'https://isolated.invalid');
 assert.equal(dropdownRequest.searchParams.get('productName'), 'P', 'dropdown selection is sent to the server');
-assert.equal(dropdownRequest.searchParams.get('sn'), 'SN-A', 'dropdown query keeps the SN filter');
+assert.equal(dropdownRequest.searchParams.has('sn'), false, 'dropdown query omits the SN filter');
 assert.equal(dropdown.document.querySelectorAll('.pd-dot').length, 1);
 assert.match(dropdown.document.querySelector('.pd-panel h2').textContent, /^P · /);
 assert.match(dropdown.document.querySelector('.pd-dot title').textContent, /· P ·/);
 
 const manual = await render(search => productResponse(search.get('productName')), {
     setupBefore: window => {
-        window.document.querySelector('[name="sn"]').value = 'SN-A';
         window.document.querySelector('#pd-product').value = 'P';
         window.document.querySelector('#pd-product-input').value = 'Q';
     }
 });
 const manualRequest = new URL(manual.requests[0].url, 'https://isolated.invalid');
 assert.equal(manualRequest.searchParams.get('productName'), 'Q', 'manual input takes precedence without changing the dropdown');
-assert.equal(manualRequest.searchParams.get('sn'), 'SN-A', 'manual query keeps the SN filter');
+assert.equal(manualRequest.searchParams.has('sn'), false, 'manual query omits the SN filter');
 assert.equal(manual.document.querySelector('#pd-product').value, 'P');
 assert.equal(manual.document.querySelector('#pd-product-input').value, 'Q');
 assert.match(manual.document.querySelector('.pd-panel h2').textContent, /^Q · /);
@@ -465,7 +497,6 @@ const capPage = page => {
 const capped = await render(search => capPage(Number(search.get('page'))), {
     maxPoints: 3,
     setupBefore: window => {
-        window.document.querySelector('[name="sn"]').value = 'SN-A';
         window.document.querySelector('#pd-product').value = 'P';
     },
     expectedRequests: 2

@@ -73,6 +73,9 @@
 .pd-row { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 27rem), 1fr)); gap: 1rem; }
 .pd-row + .pd-row { margin-top: 1rem; }
 .pd-panel { display: flex; flex-direction: column; gap: .75rem; }
+.pd-empty-month { display: flex; flex-direction: column; gap: .65rem; }
+.pd-empty-month h2 { color: #172b4d; font-size: 1.05rem; font-weight: 650; }
+.pd-empty-message { color: var(--pd-muted); font-size: .9rem; }
 #pd-board article > header, #pd-details > header, .pd-chart-title { justify-content: space-between; }
 #pd-board header > button { flex-shrink: 0; }
 #pd-board h2 { color: #172b4d; font-size: 1.05rem; font-weight: 650; }
@@ -80,7 +83,7 @@
 .pd-limits { width: 100%; font-size: .875rem; text-align: center; table-layout: fixed; }
 .pd-limits :is(th, td) { padding: .3rem .2rem; border: 1px solid var(--pd-border); }
 .pd-limits thead th { font-weight: 500; color: var(--pd-muted); background: var(--pd-soft); }
-.pd-limits th:first-child { width: 20%; }
+.pd-limits th:first-child { width: 15%; }
 .pd-baseline { font-size: .8rem; color: var(--pd-muted); text-align: right; }
 .pd-control-meta { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: .35rem .75rem; font-size: .78rem; color: var(--pd-muted); }
 .pd-control-meta > div, .pd-pts-info > div { min-width: 0; }
@@ -100,6 +103,7 @@
 .pd-cl { stroke: #218136; }
 .pd-ucl, .pd-lcl { stroke: #ce263a; stroke-dasharray: 9 3; }
 .pd-upper1Sigma, .pd-lower1Sigma { stroke: #c05a03; stroke-dasharray: 6 3 2 3; }
+.pd-upper2Sigma, .pd-lower2Sigma { stroke: #7b4ab8; stroke-dasharray: 3 3; }
 .pd-dot { fill: var(--pd-blue); stroke: white; stroke-width: 1.2; }
 .pd-gap { stroke: #66778e; stroke-width: 2; }
 .pd-selected { fill: none; stroke: #122d50; stroke-width: 1.75; }
@@ -115,6 +119,7 @@
 .pd-rules dd { font-weight: 650; }
 .pd-rules dt > span:first-child { display: block; }
 .pd-rule-condition { display: block; margin-top: .2rem; font-size: .7rem; line-height: 1.35; font-weight: 400; color: var(--pd-muted); }
+.pd-rule-coverage { display: block; margin-top: .15rem; font-size: .68rem; line-height: 1.25; font-weight: 400; color: var(--pd-muted); }
 .pd-rule-status { display: block; }
 .pd-rule-hits { margin: .2rem 0 0; padding-left: 1rem; text-align: left; font-size: .72rem; font-weight: 400; color: var(--pd-muted); max-height: 5.2rem; overflow: auto; }
 .pd-rule-hits:empty { display: none; }
@@ -161,7 +166,7 @@
     .pd-tools > label:first-of-type { grid-column: 1 / -1; }
     .pd-parameters { grid-column: 1 / -1; gap: 0; }
     .pd-parameters label.btn { padding: .45rem .3rem; font-size: .82rem; }
-      .pd-limits { font-size: .75rem; }
+      .pd-limits { font-size: .7rem; }
       .pd-control-meta { grid-template-columns: repeat(2, minmax(0, 1fr)); }
       .pd-pts-info { grid-template-columns: repeat(2, minmax(0, 1fr)); }
       .pd-detail-rules > div { grid-template-columns: 4.5rem minmax(0, 1fr); }

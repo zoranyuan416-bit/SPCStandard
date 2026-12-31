@@ -2,7 +2,7 @@
 @model ProductDayChartModel
 @using SPCStandard.Contracts
 @{
-    ViewData["Title"] = UiText.Text("产品日曲线看板", "Product Day Chart");
+    ViewData["Title"] = UiText.Text("产品月曲线看板", "Product Month Chart");
     var all = UiText.Text("全部", "All");
 }
 <link rel="stylesheet" href="~/css/product-day-chart.css" asp-append-version="true" />
@@ -16,18 +16,15 @@
                     @foreach (var machine in Model.Testers) { <option value="@machine.Name" data-zone="@machine.TimeZoneId">@machine.Name</option> }
                 </select>
             </label>
-            <label>SN
-                <input class="form-control" name="sn" maxlength="200" placeholder="@UiText.Text("输入序列号（可选）", "Optional serial number")" />
-            </label>
-            <label>@UiText.Text("日期（站点时间）", "Date (site time)")
-                <input class="form-control" type="date" name="date" value="@Model.DefaultZone.Today" required />
+            <label>@UiText.Text("年月（站点时间）", "Month (site time)")
+                <input class="form-control" type="month" name="month" value="@Model.DefaultZone.Month" required />
             </label>
             <label>@UiText.Text("查询时区", "Query time zone")
                 <select class="form-select" name="timeZoneId" required>
                     <option value="">@UiText.Text("请选择时区", "Choose a time zone")</option>
                     @foreach (var zone in Model.Zones)
                     {
-                        <option value="@zone.Id" data-iana="@zone.Iana" data-today="@zone.Today" selected="@(zone == Model.DefaultZone)">@zone.Id</option>
+                        <option value="@zone.Id" data-iana="@zone.Iana" data-month="@zone.Month" selected="@(zone == Model.DefaultZone)">@zone.Id</option>
                     }
                 </select>
             </label>
@@ -36,7 +33,7 @@
                 <button class="btn btn-outline-secondary" type="reset">@UiText.Text("重置", "Reset")</button>
             </div>
         </div>
-        <p id="pd-product-help">@UiText.Text("所有机台共用所选时区的自然日。留空 SN 可包含未记录序列号的历史数据。产品下拉来自授权范围内的历史标准件快照；也可手工输入历史快照名。下拉和输入各自保留，最后修改的非空值作为产品筛选；清空后可使用另一控件。产品和 SN 会同时发送到服务器，参数、温度和载台用于查看返回分组。", "The selected time zone defines one day for all testers. Leave SN blank to include records without a serial number. The product list comes from historical part snapshots in the authorized read scope; you may also enter a historical snapshot name manually. The dropdown and input retain their own values; the last changed non-empty value is used for the product filter. Clear it to use the other control. Product and SN are sent together to the server, while parameter, temperature and nest filter returned groups.")</p>
+        <p id="pd-product-help">@UiText.Text("所有机台共用所选时区的自然月。产品下拉来自授权范围内的历史标准件快照；也可手工输入历史快照名。下拉和输入各自保留，最后修改的非空值作为产品筛选；清空后可使用另一控件。产品、参数、温度和载台用于查看返回分组；历史 SN 仍在点详情中只读展示。", "The selected time zone defines one natural month for all testers. The product list comes from historical part snapshots in the authorized read scope; you may also enter a historical snapshot name manually. The dropdown and input retain their own values; the last changed non-empty value is used for the product filter. Clear it to use the other control. Product, parameter, temperature and nest filter returned groups; legacy SN snapshots remain visible in read-only point details.")</p>
         <div class="pd-tools">
             <fieldset class="pd-parameters">
                 <legend class="visually-hidden">@UiText.Text("监控参数", "Parameter")</legend>
@@ -69,15 +66,15 @@
         </div>
         <details class="pd-guide">
             <summary>@UiText.Text("规则说明与时间轴", "Rules and time axis")</summary>
-            <p>@UiText.Text("CL 为中心线，UCL / LCL 为控制上、下限；σ、±1σ、版本、生效期和来源只显示服务端明确提供的值。不同控制线 segment 独立绘制，页面不会从其他数值推导控制线。单笔测试的规格限和规格判定请在复核明细中查看。", "CL is the center line and UCL / LCL are the control limits. Sigma, ±1σ, version, effective period and source are shown only when supplied by the server. Control-line segments are drawn independently and the page never derives lines from other values. Review each test for specification limits and results.")</p>
-            <p>@UiText.Text("Rule 1 / 3 / 8、PTS 和 Status 是服务端按页、按组返回的状态。未配置、未计算、数据不足或限值无效均不能判定通过。“—”表示没有可用结果。", "Rule 1 / 3 / 8, PTS and Status come from the server for each group on each page. Unconfigured, uncalculated, insufficient or invalid results cannot establish a pass. A dash means no result is available.")</p>
-            <p>@UiText.Text("Rule 1 为单点严格超出 ±3σ；Rule 3 为连续 6 个有效点严格单调；Rule 8 要求连续 8 个有效点，每点严格位于 ±1σ 区间外，且上下两侧均有点。总体状态表示计算覆盖情况，命中另行显示。", "Rule 1 is a single point strictly beyond ±3σ. Rule 3 is six strictly monotonic consecutive valid points. Rule 8 requires eight consecutive valid points, each strictly outside the ±1σ band, with points on both sides. Overall status describes calculation coverage; hits are shown separately.")</p>
-            <p>@UiText.Text("横轴使用所选时区当日的实际时间。优先采用测试时间，缺失时采用接收时间。缺值或标准件、SN 变化处断线；同一时刻的记录可用图下的前后按钮逐笔查看。", "The axis spans the selected day in real time. Receipt time is used when test time is missing. Missing values and changes of part or SN break the line. Use the arrows below the plot to inspect records sharing a timestamp.")</p>
+            <p>@UiText.Text("CL 为中心线，UCL / LCL 为控制上、下限；σ、±1σ、±2σ、版本、生效期和来源只显示服务端明确提供的值。RuleItem 来源直接使用服务端权威控制限。不同控制线 segment 独立绘制，页面不会从其他数值推导控制线。单笔测试的规格限和规格判定请在复核明细中查看。", "CL is the center line and UCL / LCL are the control limits. Sigma, ±1σ, ±2σ, version, effective period and source are shown only when supplied by the server. RuleItem lines use the server-authoritative limits directly. Control-line segments are drawn independently and the page never derives lines from other values. Review each test for specification limits and results.")</p>
+            <p>@UiText.Text("Rule 1 / 3 / 8、PTS、有效数和总体状态是服务端按组返回的结果。未配置、未计算、数据不足、限值无效或缺少判定均不能显示为通过；“—”表示没有可用结果。", "Rule 1 / 3 / 8, PTS, valid counts and overall status come from the server for each group. Unconfigured, uncalculated, insufficient, invalid or missing outcomes cannot be shown as pass; a dash means no result is available.")</p>
+            <p>@UiText.Text("Rule 1 为单点严格超出 ±3σ；Rule 3 为连续 6 个有效点严格单调；Rule 8 要求连续 8 个有效点严格位于 ±1σ 区间外，同侧点也计入。连续性由服务端计算，页面只展示当前月份范围内的点和命中。", "Rule 1 is a single point strictly beyond ±3σ. Rule 3 is six strictly monotonic consecutive valid points. Rule 8 requires eight consecutive valid points strictly outside the ±1σ band; points on the same side also count. The service calculates continuity; the page displays points and hits within the selected month.")</p>
+            <p>@UiText.Text("横轴固定覆盖所选站点时区自然月 1 日至真实月末，按实际时间定位点位；空白日期保留轴位置但不造值。优先采用测试时间，缺失时采用接收时间。缺值或标准件、SN 变化处断线；同一时刻的记录可用图下的前后按钮逐笔查看。", "The axis covers the selected site-time-zone month from day 1 through its real last day and positions points by actual time; blank dates keep their axis positions without invented values. Receipt time is used when test time is missing. Missing values and changes of part or SN break the line. Use the arrows below the plot to inspect records sharing a timestamp.")</p>
             <p>@UiText.Text("点击图上数据点可打开对应的测试详情；也可用图下的上一笔、下一笔按钮选择记录，再打开当前点的测试详情。", "Click a point to open its test details, or select a record with Previous point or Next point, then open the selected point’s test details.")</p>
         </details>
     </form>
-    <noscript>@UiText.Text("请启用 JavaScript 后查询日曲线。", "Enable JavaScript to query daily charts.")</noscript>
-    <div id="pd-message" role="status" aria-live="polite" aria-atomic="true">@UiText.Text("选择筛选条件后，点击“查询曲线”查看当天的测试记录。", "Choose filters and select Show charts to view the day’s measurements.")</div>
+    <noscript>@UiText.Text("请启用 JavaScript 后查询月曲线。", "Enable JavaScript to query monthly charts.")</noscript>
+    <div id="pd-message" role="status" aria-live="polite" aria-atomic="true">@UiText.Text("选择筛选条件后，点击“查询曲线”查看所选月份的测试记录。", "Choose filters and select Show charts to view the selected month’s measurements.")</div>
     <a id="pd-login" asp-page="/Account/Login" asp-route-returnUrl="/ProductDayChart" hidden>@UiText.Text("重新登录", "Sign in again")</a>
     <div id="pd-warning" role="alert" hidden></div>
     <div id="pd-results" aria-busy="false"></div>
@@ -90,8 +87,8 @@
             </header>
             <table class="pd-limits">
                 <caption class="visually-hidden">@UiText.Text("参数和控制限", "Parameter and control limits")</caption>
-                <thead><tr><th scope="col">Parameter</th><th scope="col">UCL X</th><th scope="col">CL X</th><th scope="col">LCL X</th><th scope="col">σ X</th><th scope="col">Upper 1σ X</th><th scope="col">Lower 1σ X</th></tr></thead>
-                <tbody><tr><th scope="row"></th><td></td><td></td><td></td><td></td><td></td><td></td></tr></tbody>
+                <thead><tr><th scope="col">Parameter</th><th scope="col">UCL X</th><th scope="col">CL X</th><th scope="col">LCL X</th><th scope="col">σ X</th><th scope="col">Upper 1σ X</th><th scope="col">Lower 1σ X</th><th scope="col">Upper 2σ X</th><th scope="col">Lower 2σ X</th></tr></thead>
+                <tbody><tr><th scope="row"></th><td></td><td></td><td></td><td></td><td></td><td></td><td></td><td></td></tr></tbody>
             </table>
             <div class="pd-chart-title"><h3>X Control Chart</h3><span class="pd-baseline"></span></div>
             <dl class="pd-control-meta">
@@ -110,9 +107,9 @@
             </div>
             <a class="pd-point-details" hidden>@UiText.Text("打开当前点的测试详情", "Open selected point's test details")</a>
             <dl class="pd-rules">
-                <div data-rule="rule1"><dt><span>Rule 1</span><small class="pd-rule-condition"></small></dt><dd><span class="pd-rule-status"></span><ul class="pd-rule-hits"></ul></dd></div>
-                <div data-rule="rule3"><dt><span>Rule 3</span><small class="pd-rule-condition"></small></dt><dd><span class="pd-rule-status"></span><ul class="pd-rule-hits"></ul></dd></div>
-                <div data-rule="rule8"><dt><span>Rule 8</span><small class="pd-rule-condition"></small></dt><dd><span class="pd-rule-status"></span><ul class="pd-rule-hits"></ul></dd></div>
+                <div data-rule="rule1"><dt><span>Rule 1</span><small class="pd-rule-condition"></small><small class="pd-rule-coverage"></small></dt><dd><span class="pd-rule-status"></span><ul class="pd-rule-hits"></ul></dd></div>
+                <div data-rule="rule3"><dt><span>Rule 3</span><small class="pd-rule-condition"></small><small class="pd-rule-coverage"></small></dt><dd><span class="pd-rule-status"></span><ul class="pd-rule-hits"></ul></dd></div>
+                <div data-rule="rule8"><dt><span>Rule 8</span><small class="pd-rule-condition"></small><small class="pd-rule-coverage"></small></dt><dd><span class="pd-rule-status"></span><ul class="pd-rule-hits"></ul></dd></div>
                 <div data-rule="pts"><dt>PTS</dt><dd><span class="pd-rule-status"></span></dd></div>
                 <div data-rule="status"><dt>Status</dt><dd><span class="pd-rule-status"></span></dd></div>
             </dl>
@@ -122,8 +119,8 @@
                 <p class="pd-rule-overall"></p>
             </section>
             <dl class="pd-pts-info">
-                <div><dt>@UiText.Text("PTS 序号", "PTS sequence")</dt><dd data-field="sequence"></dd></div>
-                <div><dt>@UiText.Text("有效点数", "Valid points")</dt><dd data-field="validPointCount"></dd></div>
+                <div><dt>@UiText.Text("PTS 当日原始序位", "PTS original daily ordinal")</dt><dd data-field="sequence"></dd></div>
+                <div><dt>@UiText.Text("有效日点数", "Valid day points")</dt><dd data-field="validPointCount"></dd></div>
                 <div><dt>@UiText.Text("PTS 来源", "PTS source")</dt><dd data-field="source"></dd></div>
                 <div><dt>@UiText.Text("最后有效点", "Last valid point")</dt><dd data-field="lastPoint"></dd></div>
                 <div><dt>@UiText.Text("占位", "Placeholder")</dt><dd data-field="placeholder"></dd></div>

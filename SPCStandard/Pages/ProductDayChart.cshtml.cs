@@ -7,7 +7,7 @@ namespace SPCStandard.Pages;
 public class ProductDayChartModel(SpcDbContext db, TimeProvider time) : AppPageModel
 {
     public record Tester(string Name, string TimeZoneId);
-    public record Zone(string Id, string Iana, string Today);
+    public record Zone(string Id, string Iana, string Month);
 
     public List<Tester> Testers { get; private set; } = [];
     // Product choices are historical snapshots from the chart's read scope.
@@ -30,14 +30,14 @@ public class ProductDayChartModel(SpcDbContext db, TimeProvider time) : AppPageM
             .OrderBy(x => x)
             .ToListAsync(cancellationToken);
 
-        // An all-machine query also needs one explicit day boundary. Prefer the common site zone.
+        // An all-machine query also needs one explicit month boundary. Prefer the common site zone.
         var configured = Testers.Select(t => t.TimeZoneId).Distinct().ToArray();
         var now = time.GetUtcNow();
         foreach (var id in configured.Append("UTC").Concat(TimeZoneInfo.GetSystemTimeZones().Select(z => z.Id)).Distinct())
         {
             if (!TimeZoneInfo.TryFindSystemTimeZoneById(id, out var zone)) continue;
-            var today = TimeZoneInfo.ConvertTime(now, zone).ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
-            Zones.Add(new Zone(id, TimeZoneInfo.TryConvertWindowsIdToIanaId(id, out var iana) ? iana : id, today));
+            var month = TimeZoneInfo.ConvertTime(now, zone).ToString("yyyy-MM", CultureInfo.InvariantCulture);
+            Zones.Add(new Zone(id, TimeZoneInfo.TryConvertWindowsIdToIanaId(id, out var iana) ? iana : id, month));
         }
         DefaultZone = Zones.FirstOrDefault(z => configured.Length == 1 && z.Id == configured[0]) ?? Zones.First(z => z.Id == "UTC");
     }

@@ -19,8 +19,8 @@
     const has = (object, name) => Object.prototype.hasOwnProperty.call(object || {}, name);
     const ownNumeric = (object, name) => has(object, name) ? numeric(object[name]) : null;
     // A UTC field can lose its suffix when read back from SQLite as an unspecified DateTime.
-    const timestamp = value => typeof value === 'string'
-        ? Date.parse(/(?:Z|[+-]\d\d:\d\d)$/i.test(value) ? value : `${value}Z`) : NaN;
+    const timestamp = value => typeof value === 'number' && Number.isFinite(value) ? value :
+        typeof value === 'string' ? Date.parse(/(?:Z|[+-]\d\d:\d\d)$/i.test(value) ? value : `${value}Z`) : NaN;
     const statuses = new Map([
         ['NotConfigured', text('未配置', 'Not configured')],
         ['NotCalculated', text('未计算', 'Not calculated')],
@@ -28,7 +28,9 @@
         ['InvalidLimits', text('控制限无效', 'Invalid control limits')],
         ['Truncated', text('数据已截断', 'Truncated')],
         ['Ready', text('就绪', 'Ready')],
-        ['Calculated', text('已计算', 'Calculated')]
+        ['Calculated', text('已计算', 'Calculated')],
+        ['Triggered', text('已触发', 'Triggered')],
+        ['Pass', text('通过', 'Pass')]
     ]);
     const statusText = status => statuses.get(status) || text('未知', 'Unknown');
     const statusTitle = status => statuses.has(status) ? status : (status === null || status === undefined || status === '' ? 'Unknown' : `${text('未知', 'Unknown')} (${display(status)})`);
@@ -45,31 +47,52 @@
         }),
         rule8: Object.freeze({
             label: 'Rule 8', minimum: 8,
-            condition: text('连续 8 个有效点，每点严格位于 ±1σ 区间外，且上下两侧均有点',
-                'Eight consecutive valid points, each strictly outside the ±1σ band, with points on both sides')
+            condition: text('连续 8 个有效点严格位于 ±1σ 区间外，同侧点也计入',
+                'Eight consecutive valid points strictly outside the ±1σ band; points on the same side also count')
         })
     });
     const ruleKeys = Object.freeze(Object.keys(ruleDefinitions));
+    const overallStatuses = new Set(['Triggered', 'NotEnoughData', 'Pass']);
     const sourceText = source => source === 'LastValidMeasurementOrdinal'
         ? source : (source === null || source === undefined || source === '' ? text('未知', 'Unknown') : text('未知', 'Unknown'));
     const lines = [
         ['value', 'Value'], ['cl', 'CL'], ['ucl', 'UCL'], ['lcl', 'LCL'],
-        ['upper1Sigma', 'Upper 1σ'], ['lower1Sigma', 'Lower 1σ']
+        ['upper1Sigma', 'Upper 1σ'], ['lower1Sigma', 'Lower 1σ'],
+        ['upper2Sigma', 'Upper 2σ'], ['lower2Sigma', 'Lower 2σ']
     ];
     // Keep the visual contract in one place. The same attributes are applied to
     // legend swatches and chart lines, so a class/index change cannot recolor
-    // only one of them. The DTO currently has no sigma properties; these values
-    // are accepted only when a response explicitly supplies them.
+    // only one of them. Sigma bands are accepted only when a response
+    // explicitly supplies the corresponding values.
     const lineColors = Object.freeze({
         value: '#105bc4', cl: '#218136', ucl: '#ce263a', lcl: '#ce263a',
-        upper1Sigma: '#c05a03', lower1Sigma: '#c05a03'
+        upper1Sigma: '#c05a03', lower1Sigma: '#c05a03',
+        upper2Sigma: '#7b4ab8', lower2Sigma: '#7b4ab8'
     });
     const lineAttributes = key => ({ class: `pd-line pd-${key}`, stroke: lineColors[key] });
     const pointResults = new Set(['NotTested', 'Pass', 'Fail', 'Expired', 'Exempt']);
 
-    // Product and SN snapshots are server-side filters. The remaining selectors
-    // apply to the returned groups only.
-    const queryFields = ['date', 'timeZoneId', 'tester', 'sn', 'productName'];
+    // Product snapshots are server-side filters. The remaining selectors apply
+    // to the returned groups only. SN remains point/detail data and is never a
+    // query field for the month board.
+    const queryFields = ['timeZoneId', 'tester', 'productName'];
+    const monthField = fields.month || null;
+    const legacyDateField = fields.date || null;
+    const validPeriod = (year, month) => {
+        const y = Number(year), m = Number(month);
+        return Number.isInteger(y) && y >= 1 && y <= 9999 && Number.isInteger(m) && m >= 1 && m <= 12
+            ? { year: String(y).padStart(4, '0'), month: String(m).padStart(2, '0') } : null;
+    };
+    const periodFromValue = value => {
+        const match = /^(\d{4})-(\d{2})(?:-(\d{2}))?$/.exec(String(value || '').trim());
+        return match ? validPeriod(match[1], match[2]) : null;
+    };
+    const selectedPeriod = () => periodFromValue(monthField?.value) || periodFromValue(legacyDateField?.value);
+    const periodFromBody = body => {
+        const direct = validPeriod(body?.year, body?.month);
+        return direct || periodFromValue(body?.date);
+    };
+    const periodKey = period => period ? `${period.year}-${period.month}` : '';
     let productSource = productInput?.value.trim() ? 'manual' : 'select';
     function productQueryValue() {
         const manual = productInput?.value.trim() || '';
@@ -85,6 +108,20 @@
             if (!control) continue;
             const value = control.value.trim();
             if (value) query.set(name, value);
+        }
+        const period = selectedPeriod();
+        if (monthField) {
+            if (period) {
+                query.set('year', period.year);
+                query.set('month', period.month);
+            } else {
+                query.delete('year');
+                query.delete('month');
+            }
+        } else if (legacyDateField) {
+            query.set('date', legacyDateField.value.trim());
+            query.delete('year');
+            query.delete('month');
         }
         const selectedProduct = productQueryValue();
         if (selectedProduct) query.set('productName', selectedProduct);
@@ -110,6 +147,8 @@
         return {
             id: p.resultId, testId: p.testId, testNo: p.testNo, part: p.partName,
             sn, snStatus: p.serialNumberStatus,
+            machine: p.machineName, site: p.siteName, nest: p.testNest,
+            temperature: p.temperature, parameter: p.parameter, unit: p.unit,
             time: timestamp(p.curveTime), utc: p.curveTime, received: p.receivedAt, source: p.timeSource,
             value: numeric(p.value), target: numeric(p.target), lower: numeric(p.lower), upper: numeric(p.upper),
             result: pointResults.has(p.result) ? p.result : 'Unknown',
@@ -152,15 +191,20 @@
 
     // Paging happens before grouping in ProductDayChartQuery. Append in server order, even at equal times.
     function appendPage(day, body, query) {
-        const { date, timeZoneId, fromUtc, toUtcExclusive, groups, paging } = body;
+        const period = periodFromBody(body);
+        const periodQuery = validPeriod(query.get('year'), query.get('month')) || periodFromValue(query.get('date'));
+        const timeZoneId = body?.timeZoneId ?? body?.siteTimeZoneId ?? body?.siteTimeZone ?? '';
+        const { fromUtc, toUtcExclusive, groups, paging } = body;
         const start = timestamp(fromUtc), end = timestamp(toUtcExclusive);
-        if (!Array.isArray(groups) || !(end > start) || !timeZoneId || date !== query.get('date') ||
-            (body.productSerialNumber ?? '') !== (query.get('sn') ?? '') || paging.page !== Number(query.get('page')) ||
+        if (!period || !periodQuery || periodKey(period) !== periodKey(periodQuery) || !Array.isArray(groups) ||
+            !(end > start) || !timeZoneId || !paging || paging.page !== Number(query.get('page')) ||
             (body.productName ?? '') !== (query.get('productName') ?? '') ||
             !Number.isSafeInteger(paging.totalPoints) || paging.totalPoints < 0) throw new Error('Invalid chart page');
         if (!day) {
-            day = { date, zone: timeZoneId, start, end, total: paging.totalPoints, loaded: 0, panels: new Map(), ids: new Set() };
-        } else if (day.start !== start || day.end !== end || day.zone !== timeZoneId || day.total !== paging.totalPoints) {
+            day = { year: period.year, month: period.month, period: periodKey(period), date: periodKey(period),
+                zone: timeZoneId, start, end, total: paging.totalPoints, loaded: 0, panels: new Map(), ids: new Set() };
+        } else if (day.start !== start || day.end !== end || day.zone !== timeZoneId || day.total !== paging.totalPoints ||
+            day.period !== periodKey(period)) {
             throw new Error('Chart changed between pages');
         }
         let count = 0;
@@ -197,9 +241,6 @@
             for (const point of points) {
                 count++;
                 if (day.loaded >= maxPoints) continue;
-                if (body.productSerialNumber && (point.serialNumberStatus !== 'Present' || point.productSerialNumber !== body.productSerialNumber)) {
-                    throw new Error('Unexpected SN snapshot');
-                }
                 if (day.ids.has(point.resultId)) throw new Error('Overlapping chart pages');
                 day.ids.add(point.resultId);
                 panel.points.push(adaptPoint(point));
@@ -223,21 +264,33 @@
             lcl: canonical ? ownNumeric(line, 'lcl') : ownNumeric(line, 'lower'),
             sigma: ownNumeric(line, 'sigma'),
             upper1Sigma: ownNumeric(line, 'upper1Sigma'),
-            lower1Sigma: ownNumeric(line, 'lower1Sigma')
+            lower1Sigma: ownNumeric(line, 'lower1Sigma'),
+            upper2Sigma: ownNumeric(line, 'upper2Sigma'),
+            lower2Sigma: ownNumeric(line, 'lower2Sigma')
         };
     };
     const normalizedLine = line => {
         const source = lineShape(line);
         return { ...source, status: safeStatus(source.status, 'Unknown'), limits: lineLimits(source) };
     };
-    const isReadyLine = line => ['Ready', 'Calculated'].includes(line?.status);
-    const traceableLine = line => typeof line?.version === 'string' && line.version.length > 0 &&
-        typeof line?.source === 'string' && line.source.length > 0 && !!line?.effectiveFromUtc;
-    const noLineValues = line => ({ ...line, limits: { cl: null, ucl: null, lcl: null, sigma: null, upper1Sigma: null, lower1Sigma: null } });
+    const hasRuleItemLimits = line => line?.source === 'RuleItem' &&
+        ['cl', 'ucl', 'lcl', 'sigma', 'upper1Sigma', 'lower1Sigma', 'upper2Sigma', 'lower2Sigma']
+            .some(key => numeric(line?.[key]) !== null);
+    const isReadyLine = line => ['Ready', 'Calculated'].includes(line?.status) ||
+        (hasRuleItemLimits(line) && !['NotConfigured', 'NotEnoughData', 'InvalidLimits', 'NotCalculated'].includes(line?.status));
+    const traceableLine = line => hasRuleItemLimits(line) || (typeof line?.version === 'string' && line.version.length > 0 &&
+        typeof line?.source === 'string' && line.source.length > 0 && !!line?.effectiveFromUtc);
+    const noLineValues = line => ({ ...line, limits: {
+        cl: null, ucl: null, lcl: null, sigma: null, upper1Sigma: null, lower1Sigma: null,
+        upper2Sigma: null, lower2Sigma: null
+    } });
+    const ruleStatus = value => value && typeof value === 'object' ? value.status : value;
+    const overallStatus = value => overallStatuses.has(value) ? value : null;
     const normalizedRules = rules => {
         const source = rules && typeof rules === 'object' ? rules : {};
         const result = { ...source };
-        for (const key of ['rule1', 'rule3', 'rule8', 'pts', 'status']) result[key] = safeStatus(source[key], 'Unknown');
+        for (const key of ['rule1', 'rule3', 'rule8', 'pts', 'status']) result[key] = safeStatus(ruleStatus(source[key]), 'Unknown');
+        result.overallStatus = overallStatus(source.overallStatus);
         return result;
     };
     const normalizedPts = pts => pts && typeof pts === 'object' ? {
@@ -246,28 +299,55 @@
         source: pts.source === 'LastValidMeasurementOrdinal' ? pts.source : 'Unknown'
     } : null;
 
-    function visiblePanel(group) {
-        const points = Array.isArray(group.points) ? group.points : [];
+    const inPeriod = (value, day) => {
+        const source = value && typeof value === 'object' && has(value, 'time') ? value.time : value;
+        const time = timestamp(source);
+        return Number.isFinite(time) && time >= day.start && time < day.end;
+    };
+    const clipRule = (rules, day) => {
+        const source = rules && typeof rules === 'object' ? rules : {};
+        const result = { ...source };
+        for (const key of ruleKeys) {
+            const hitsKey = `${key}Hits`;
+            if (Array.isArray(source[hitsKey])) result[hitsKey] = source[hitsKey].filter(hit => inPeriod(hit?.curveTime, day));
+            const endKey = `${key}HitEnd`;
+            if (source[endKey] && !inPeriod(source[endKey].curveTime, day)) result[endKey] = null;
+        }
+        return result;
+    };
+
+    function visiblePanel(group, day) {
+        // A month response may carry context points for a cross-month rule
+        // calculation. They belong to the service result but never to this
+        // month's chart or read-only detail table.
+        const points = (Array.isArray(group.points) ? group.points : []).filter(point => inPeriod(point, day))
+            .map((point, index) => ({ point, index }))
+            .sort((a, b) => (a.point.time - b.point.time) || (a.index - b.index))
+            .map(({ point }) => point);
+        if (!points.length) return null;
         let baseline = normalizedLine(group.baseline);
-        let control = normalizedRules(group.control);
+        let control = normalizedRules(clipRule(group.control, day));
         let segments = (Array.isArray(group.segments) ? group.segments : []).map(segment => ({
             ...segment, controlLine: normalizedLine(segment.controlLine)
         }));
         const suppliedValid = validCount(group.validPointCount);
         const allEmpty = points.length > 0 && points.every(point => point.value === null);
-        const valid = allEmpty ? 0 : (suppliedValid ?? points.filter(p => p.value !== null).length);
+        const valid = suppliedValid;
         const traceable = traceableLine(baseline) || segments.some(segment => traceableLine(segment.controlLine));
         if (allEmpty && traceable) {
             baseline = noLineValues({ ...baseline, status: 'NotEnoughData', message: baseline.message || text('所有测量值均缺失，无法计算控制图。', 'All measurements are missing; the control chart cannot be calculated.') });
             segments = segments.map(segment => ({ ...segment, controlLine: noLineValues({
                 ...segment.controlLine, status: 'NotEnoughData', message: segment.controlLine.message || baseline.message
             }) }));
-            control = { ...control, rule1: 'NotEnoughData', rule3: 'NotEnoughData', rule8: 'NotEnoughData', pts: 'NotEnoughData', status: 'NotEnoughData' };
+            control = { ...control, rule1: 'NotEnoughData', rule3: 'NotEnoughData', rule8: 'NotEnoughData', pts: 'NotEnoughData', status: 'NotEnoughData', overallStatus: 'NotEnoughData' };
         }
         const pts = normalizedPts(group.pts || group.control?.ptsInfo);
         return {
             ...group, points, subset: false, baseline, control, segments, pts,
-            limits: isReadyLine(baseline) ? baseline.limits : { cl: null, ucl: null, lcl: null, sigma: null, upper1Sigma: null, lower1Sigma: null },
+            limits: isReadyLine(baseline) ? baseline.limits : {
+                cl: null, ucl: null, lcl: null, sigma: null, upper1Sigma: null, lower1Sigma: null,
+                upper2Sigma: null, lower2Sigma: null
+            },
             valid
         };
     }
@@ -282,8 +362,10 @@
             // Some browsers cannot format Windows time zone IDs. Label the UTC fallback explicitly.
             format.timeZone = 'UTC';
         }
-        const short = new Intl.DateTimeFormat('en-GB', format);
-        const full = new Intl.DateTimeFormat('en-GB', { ...format, second: '2-digit' });
+        const short = new Intl.DateTimeFormat('en-GB', { ...format, day: '2-digit' });
+        const full = new Intl.DateTimeFormat('en-GB', {
+            ...format, year: 'numeric', month: '2-digit', day: '2-digit', second: '2-digit'
+        });
         return {
             zone: format.timeZone,
             tick: ms => short.format(ms),
@@ -345,11 +427,29 @@
 
     const serial = point => point.sn || (point.snStatus === 'Unavailable'
         ? text('旧记录未留存', 'Unavailable (legacy)') : text('缺失', 'Missing'));
-    const sameSnapshot = (a, b) => a.part === b.part && a.sn === b.sn && a.snStatus === b.snStatus;
+    const sameSnapshot = (a, b) => a.part === b.part && a.sn === b.sn && a.snStatus === b.snStatus &&
+        a.machine === b.machine && a.site === b.site && a.nest === b.nest &&
+        a.temperature === b.temperature && a.parameter === b.parameter && a.unit === b.unit;
     const reading = (point, panel, clock) => [
         clock.time(point.time), point.value === null ? text('缺值', 'Missing') : `${point.value} ${panel.unit}`,
         display(point.part), `SN: ${serial(point)}`
     ].join(' · ');
+    const daysInMonth = (year, month) => new Date(Date.UTC(Number(year), Number(month), 0)).getUTCDate();
+    const monthTick = (day, index, steps) => {
+        const count = daysInMonth(day.year, day.month);
+        const value = index === steps ? count : 1 + Math.round((count - 1) * index / steps);
+        return String(Math.max(1, Math.min(count, value))).padStart(2, '0');
+    };
+    function drawMonthAxis(svg, day, clock, left, right, top, bottom, height) {
+        const steps = right - left < 220 ? 2 : right - left < 380 ? 4 : 6;
+        for (let i = 0; i <= steps; i++) {
+            const time = day.start + (day.end - day.start) * i / steps;
+            const col = left + (time - day.start) / (day.end - day.start) * (right - left);
+            const tick = monthTick(day, i, steps);
+            svg.append(svgElement('line', { x1: col, x2: col, y1: top, y2: bottom, class: 'pd-grid' }),
+                svgElement('text', { x: col, y: height - 5, 'text-anchor': 'middle' }, tick));
+        }
+    }
 
     function drawChart(card, panel, day, clock) {
         const { points } = panel;
@@ -450,14 +550,7 @@
                 svg.append(svgElement('line', { x1: left, x2: right, y1: row, y2: row, class: 'pd-grid' }));
                 if (hasValues) svg.append(svgElement('text', { x: left - 7, y: row + 4, 'text-anchor': 'end' }, tick));
             });
-            const steps = right - left < 220 ? 2 : right - left < 380 ? 4 : 6;
-            for (let i = 0; i <= steps; i++) {
-                const time = day.start + (day.end - day.start) * i / steps;
-                const col = x(time);
-                const tick = clock.tick(time);
-                svg.append(svgElement('line', { x1: col, x2: col, y1: top, y2: bottom, class: 'pd-grid' }),
-                    svgElement('text', { x: col, y: height - 5, 'text-anchor': 'middle' }, i === steps && tick === '00:00' ? '24:00' : tick));
-            }
+            drawMonthAxis(svg, day, clock, left, right, top, bottom, height);
             for (const segment of segmentViews) {
                 const from = Math.max(day.start, segment.from), to = Math.min(day.end, segment.to);
                 if (!(to > from)) continue;
@@ -512,6 +605,39 @@
         observers.push(observer);
     }
 
+    function emptyMonthFor(day, clock) {
+        const card = document.createElement('section');
+        card.className = 'pd-card pd-empty-month';
+        card.setAttribute('aria-label', text('所选月份无数据', 'No data for the selected month'));
+        const title = document.createElement('h2');
+        title.textContent = `${day.period} · ${clock.zone}`;
+        const note = document.createElement('p');
+        note.className = 'pd-empty-message';
+        note.textContent = text('所选月份没有符合条件的记录。', 'No matching records for this month.');
+        const plot = document.createElement('div');
+        plot.className = 'pd-plot';
+        const svg = svgElement('svg', {
+            role: 'img', 'aria-label': `${day.period} · ${clock.zone} · ${text('无数据日期轴', 'No-data date axis')}`
+        });
+        plot.append(svg);
+        card.append(title, note, plot);
+        function render(width, height) {
+            const left = 20, right = Math.max(left + 1, width - 20), top = 10, bottom = height - 25;
+            svg.replaceChildren();
+            svg.append(svgElement('line', { x1: left, x2: right, y1: bottom, y2: bottom, class: 'pd-grid' }));
+            drawMonthAxis(svg, day, clock, left, right, top, bottom, height);
+        }
+        const observer = new ResizeObserver(([entry]) => {
+            const width = entry.contentRect.width || 640;
+            const height = entry.contentRect.height || 208;
+            svg.setAttribute('viewBox', `0 0 ${width} ${height}`);
+            render(width, height);
+        });
+        observer.observe(plot);
+        observers.push(observer);
+        return card;
+    }
+
     const ruleHitText = hit => `${text('结果', 'Result')} ${display(hit?.resultId)} · #${display(hit?.sequence)} · ${display(hit?.curveTime)} · ${text('版本', 'Version')}: ${display(hit?.baselineVersion)}`;
     const ruleHits = (control, key) => {
         if (!control || !ruleDefinitions[key]) return [];
@@ -520,6 +646,23 @@
         const hitEnd = control[`${key}HitEnd`];
         return hitEnd ? [{ hit: hitEnd, end: true }] : [];
     };
+    const ruleCoverage = (control, key) => {
+        if (!control) return null;
+        const title = key[0].toUpperCase() + key.slice(1);
+        const map = control.coverage && typeof control.coverage === 'object' ? control.coverage :
+            control.ruleCoverage && typeof control.ruleCoverage === 'object' ? control.ruleCoverage : null;
+        const raw = control[`${key}Coverage`] ?? control[`${key}Covered`] ?? control[`${key}CoverageCount`] ??
+            map?.[key] ?? map?.[title];
+        if (raw === null || raw === undefined || raw === '') return null;
+        if (typeof raw !== 'object') return display(raw);
+        const covered = raw.covered ?? raw.valid ?? raw.evaluated ?? raw.count;
+        const total = raw.total ?? raw.available ?? raw.points;
+        if (covered !== undefined && total !== undefined) return `${display(covered)} / ${display(total)}`;
+        return display(raw.value ?? raw.status);
+    };
+    const overallStatusFor = control => overallStatuses.has(control?.overallStatus)
+        ? control.overallStatus : (control?.status && control.status !== 'Unknown' ? control.status : 'Unknown');
+    const coverageText = (control, key) => `${text('覆盖', 'Coverage')}: ${ruleCoverage(control, key) ?? '—'}`;
     const ruleCondition = (key, status, panel) => {
         const definition = ruleDefinitions[key];
         if (!definition) return '';
@@ -539,19 +682,20 @@
         const definition = ruleDefinitions[key];
         const hits = ruleHits(panel.control, key);
         const condition = ruleCondition(key, status, panel);
+        const coverage = coverageText(panel.control, key);
         if (hits.length) {
             const details = hits.map(({ hit, end }) => `${end ? text('命中结束', 'Hit end') + ': ' : ''}${ruleHitText(hit)}`).join('; ');
-            return `${definition.label}: ${statusText(status)} · ${text('命中', 'Hit')}: ${details} · ${condition}`;
+            return `${definition.label}: ${statusText(status)} · ${text('命中', 'Hit')}: ${details} · ${coverage} · ${condition}`;
         }
         if (status === 'Calculated') {
-            return `${definition.label}: ${statusText(status)} · ${text('无命中', 'No hits')} · ${condition}`;
+            return `${definition.label}: ${statusText(status)} · ${text('无命中', 'No hits')} · ${coverage} · ${condition}`;
         }
-        return `${definition.label}: ${statusText(status)} · ${condition}`;
+        return `${definition.label}: ${statusText(status)} · ${coverage} · ${condition}`;
     };
     const englishChartMessages = new Map([
-        ['部分规则缺少连续的有效日内点位', 'Some rules lack consecutive valid points for the day.'],
+        ['部分规则缺少连续的有效日内点位', 'Some rules lack consecutive valid points for the selected month.'],
         ['未显示为通过', 'No pass is reported.'],
-        ['日内存在多个控制图基线版本', 'There are multiple baseline versions for the day.'],
+        ['日内存在多个控制图基线版本', 'There are multiple baseline versions for the selected month.'],
         ['规则窗口已按版本切断', 'Rule windows break at baseline version changes.'],
         ['未配置可追溯控制图基线', 'No traceable control-chart baseline is configured.'],
         ['规则未计算', 'Rules were not calculated.'],
@@ -560,10 +704,10 @@
         ['控制图基线暂不可计算规则', 'The control-chart baseline cannot currently be used to calculate rules.'],
         ['规则服务尚未配置', 'The rule service is not configured.'],
         ['未计算', 'Calculation was not performed.'],
-        ['日内至少一个控制图基线无效', 'At least one baseline for the day is invalid.'],
+        ['日内至少一个控制图基线无效', 'At least one baseline for the selected month is invalid.'],
         ['不能显示正常控制线', 'Control lines cannot be shown as valid.'],
-        ['日内至少一个控制图基线未配置', 'At least one baseline for the day is not configured.'],
-        ['日内至少一个控制图基线样本不足', 'At least one baseline for the day has insufficient samples.'],
+        ['日内至少一个控制图基线未配置', 'At least one baseline for the selected month is not configured.'],
+        ['日内至少一个控制图基线样本不足', 'At least one baseline for the selected month has insufficient samples.'],
         ['未配置控制图基线', 'No control-chart baseline is configured.'],
         ['未找到与产品、Tester、载台、温度、参数、单位和生效范围完全匹配的控制图基线',
             'No baseline matches the product, tester, nest, temperature, parameter, unit and effective period.'],
@@ -574,7 +718,7 @@
         ['控制图基线的 sigma 和最小样本数必须为正数', 'Baseline sigma and minimum sample count must be positive.'],
         ['控制图基线生效范围无效', 'The baseline effective period is invalid.'],
         ['控制图基线计算控制线时发生数值溢出', 'A number overflowed while calculating control lines.'],
-        ['没有可评估的日内点位', 'There are no points to evaluate for the day.'],
+        ['没有可评估的日内点位', 'There are no points to evaluate for the selected month.'],
         ['规则匹配键不完整', 'The rule match key is incomplete.'],
         ['不能计算规则', 'Rules cannot be calculated.']
     ]);
@@ -590,10 +734,12 @@
     }
 
     function overallRuleText(control) {
-        const status = control?.status || 'Unknown';
+        const status = overallStatusFor(control);
+        const calculation = control?.status || 'Unknown';
         const message = localizedChartMessage(control?.message);
         const reason = message ? ` · ${message}` : '';
-        return `${text('总体状态', 'Overall status')}: ${statusText(status)}${reason}`;
+        const coverage = ` · ${text('规则状态', 'Rule status')}: ${statusText(calculation)}`;
+        return `${text('总体状态', 'Overall status')}: ${statusText(status)}${coverage}${reason}`;
     }
     function renderRuleOverview(host, panel) {
         if (!host) return;
@@ -612,7 +758,7 @@
         }
         const overall = host.querySelector('.pd-rule-overall');
         overall.textContent = overallRuleText(control);
-        overall.title = statusTitle(control?.status || 'Unknown');
+        overall.title = statusTitle(overallStatusFor(control));
         host.hidden = false;
     }
     function renderDetailRuleOverview(panel) {
@@ -646,12 +792,12 @@
         }
         const overall = details.querySelector('.pd-detail-overall');
         overall.textContent = overallRuleText(control);
-        overall.title = statusTitle(control?.status || 'Unknown');
+        overall.title = statusTitle(overallStatusFor(control));
     }
 
     function review(panel, day, clock, title) {
         byId('pd-detail-title').textContent = `${title} · ${panel.parameter} ${panel.unit}`;
-        byId('pd-detail-info').textContent = `${day.date} · ${clock.zone} · ${text('基线来源', 'Baseline source')}: ${display(panel.baseline?.source)} · ${text('版本', 'Version')}: ${display(panel.baseline?.version)} · ${text('有效点数', 'Valid points')}: ${panel.valid} / ${panel.points.length}`;
+        byId('pd-detail-info').textContent = `${day.date} · ${clock.zone} · ${text('基线来源', 'Baseline source')}: ${display(panel.baseline?.source)} · ${text('版本', 'Version')}: ${display(panel.baseline?.version)} · ${text('有效日点数', 'Valid day points')}: ${display(panel.valid)} / ${panel.points.length}`;
         renderDetailRuleOverview(panel);
         const body = details.querySelector('tbody');
         body.replaceChildren();
@@ -696,7 +842,8 @@
         button.disabled = !panel.points.length;
         button.addEventListener('click', () => review(panel, day, clock, title));
         const { ucl, cl, lcl } = panel.limits;
-        const row = [`${panel.parameter} ${panel.unit}`, ucl, cl, lcl, panel.limits.sigma, panel.limits.upper1Sigma, panel.limits.lower1Sigma];
+        const row = [`${panel.parameter} ${panel.unit}`, ucl, cl, lcl, panel.limits.sigma,
+            panel.limits.upper1Sigma, panel.limits.lower1Sigma, panel.limits.upper2Sigma, panel.limits.lower2Sigma];
         card.querySelectorAll('tbody tr > *').forEach((cell, i) => cell.textContent = display(row[i]));
         const { baseline, control } = panel;
         const rules = ['rule1', 'rule3', 'rule8', 'pts', 'status'];
@@ -707,7 +854,11 @@
             statusNode.textContent = statusText(status);
             statusNode.title = statusTitle(status);
             if (status === 'InvalidLimits' || status === 'Unknown') cell.classList.add('pd-error');
-            if (ruleDefinitions[key]) item.querySelector('.pd-rule-condition').textContent = ruleCondition(key, status, panel);
+            if (ruleDefinitions[key]) {
+                item.querySelector('.pd-rule-condition').textContent = ruleCondition(key, status, panel);
+                const coverageNode = item.querySelector('.pd-rule-coverage');
+                if (coverageNode) coverageNode.textContent = coverageText(control, key);
+            }
             const hits = key.startsWith('rule') && Array.isArray(control?.[`${key}Hits`]) ? control[`${key}Hits`] : [];
             const hitEnd = key.startsWith('rule') ? control?.[`${key}HitEnd`] : null;
             const hitList = item.querySelector('.pd-rule-hits');
@@ -727,7 +878,7 @@
         });
         renderRuleOverview(card.querySelector('.pd-rule-overview'), panel);
         const info = card.querySelector('.pd-baseline');
-        info.textContent = `${text('基线', 'Baseline')}: ${statusText(baseline?.status)} · ${text('有效点数', 'Valid points')}: ${panel.valid} / ${panel.points.length}`;
+        info.textContent = `${text('基线', 'Baseline')}: ${statusText(baseline?.status)} · ${text('有效日点数', 'Valid day points')}: ${display(panel.valid)}`;
         info.title = statusTitle(baseline?.status);
         if (baseline?.status === 'InvalidLimits') info.classList.add('pd-error');
         const metadata = new Map([
@@ -747,11 +898,18 @@
             segmentList.append(item);
         });
         const pts = panel.pts;
+        const ptsSequence = pts?.sequence ?? pts?.originalDailyOrdinal;
+        const ptsResultId = pts?.resultId ?? pts?.lastValidResultId;
+        const ptsCurveTime = pts?.curveTime ?? pts?.lastValidCurveTime;
+        const ptsLocalDate = pts?.localDate ?? pts?.date;
         const ptsFields = new Map([
-            ['sequence', display(pts?.sequence)],
-            ['validPointCount', display(pts?.validPointCount ?? panel.valid)],
+            ['sequence', pts && (ptsSequence === null || ptsSequence === undefined)
+                ? text('未有有效点', 'No valid point') : display(ptsSequence)],
+            ['validPointCount', display(pts?.validPointCount)],
             ['source', sourceText(pts?.source)],
-            ['lastPoint', pts?.resultId === null || pts?.resultId === undefined ? '—' : `${display(pts.resultId)} · ${display(pts.curveTime)}`],
+            ['lastPoint', ptsResultId === null || ptsResultId === undefined
+                ? (pts ? text('未有有效点', 'No valid point') : '—')
+                : `${display(ptsLocalDate)} · ${display(ptsResultId)} · ${display(ptsCurveTime)}`],
             ['placeholder', pts?.isPlaceholder ? text('是', 'Yes') : pts ? text('否', 'No') : '—']
         ]);
         for (const [field, value] of ptsFields) card.querySelector(`.pd-pts-info [data-field="${field}"]`).textContent = value;
@@ -760,7 +918,7 @@
         else if (panel.paged) notices.push(text('此组跨页，状态按页返回，不一致的结果显示为“—”。', 'This group spans pages. Inconsistent page summaries are shown as a dash.'));
         if (baseline?.message) notices.push(localizedChartMessage(baseline.message));
         if (control?.message) notices.push(localizedChartMessage(control.message));
-        if (['Ready', 'Calculated'].includes(baseline?.status) &&
+        if (isReadyLine(baseline) &&
             (panel.limits.upper1Sigma === null || panel.limits.lower1Sigma === null)) {
             notices.push(text('响应未提供完整的 ±1σ，页面未从其他数值推导。',
                 'The response does not provide complete ±1σ values; the page does not derive them.'));
@@ -769,9 +927,6 @@
         if (panel.points.some(p => !sameSnapshot(p, panel.points[0]))) notices.push(text('此组包含不同标准件或 SN，切换处断线。', 'This group contains different parts or serial numbers. Changes break the line.'));
         if (panel.points.some(p => !p.sn)) notices.push(text('部分记录无 SN 快照，请查看明细。', 'Some records have no SN snapshot. See details.'));
         if (panel.points.length && panel.points.every(p => p.value === null)) notices.push(text('实测值均缺失。', 'All measurements are missing.'));
-        if (panel.points.some(p => !(p.time >= day.start && p.time < day.end))) {
-            notices.push(text('部分时间无效或超出当日范围，请查看明细。', 'Some timestamps are invalid or outside this day. See details.'));
-        }
         const note = card.querySelector('.pd-note');
         note.hidden = !notices.length;
         note.textContent = notices.join(' ');
@@ -814,7 +969,7 @@
             if ((parameter && group.parameter !== parameter) ||
                 (fields.temperature.value && group.temperature !== fields.temperature.value) ||
                 (fields.testNest.value && group.nestKey !== fields.testNest.value)) continue;
-            const panel = visiblePanel(group);
+            const panel = visiblePanel(group, day);
             if (!panel) continue;
             count++;
             if (!rows.has(panel.temperature)) {
@@ -825,17 +980,18 @@
             }
             rows.get(panel.temperature).append(panelFor(panel, day, clock));
         }
-        results.replaceChildren(...rows.values());
+        const empty = count === 0 ? emptyMonthFor(day, clock) : null;
+        results.replaceChildren(...(empty ? [empty] : rows.values()));
         const axis = clock.zone === day.zone || !day.zone ? clock.zone : `${day.zone} · ${text('横轴', 'Axis')}: ${clock.zone}`;
         const coverage = text(`已加载 ${day.loaded} / ${day.total} 点（${day.pages} 页）`, `Loaded ${day.loaded} / ${day.total} points (${day.pages} pages)`);
         const summary = count ? text(`${count} 个序列`, `${count} series`) : day.loaded
             ? text('已加载的记录不符合当前筛选条件。', 'No loaded records match the current filters.')
-            : text('当天没有符合条件的记录，请调整查询条件。', 'No matching records for this day. Try a different query.');
+            : text('所选月份没有符合条件的记录，请调整查询条件。', 'No matching records for this month. Try a different query.');
         showMessage(`${day.date} · ${axis} · ${coverage} · ${summary}`);
         if (day.partial) {
             warning.hidden = false;
-            warning.textContent = text(`数据已截断，曲线和筛选项可能不完整。最多加载 ${maxPoints} 点，请指定机台或 SN 缩小范围。`,
-                `Results are truncated. Charts and filters may be incomplete. Limit: ${maxPoints} points. Narrow the query by tester or SN.`);
+            warning.textContent = text(`数据已截断，曲线和筛选项可能不完整。最多加载 ${maxPoints} 点，请指定机台或产品缩小范围。`,
+                `Results are truncated. Charts and filters may be incomplete. Limit: ${maxPoints} points. Narrow the query by tester or product.`);
         }
     }
 
@@ -850,7 +1006,7 @@
         request = controller;
         const timer = setTimeout(() => controller.abort(), 30000);
         results.setAttribute('aria-busy', 'true');
-        showMessage(text('正在加载日曲线…', 'Loading daily charts…'), 'loading');
+        showMessage(text('正在加载月曲线…', 'Loading monthly charts…'), 'loading');
         try {
             let day;
             do {
@@ -866,9 +1022,9 @@
                 }
                 if (!response.ok) {
                     const errors = new Map([
-                        [400, text('查询条件无效，请检查日期、时区及筛选条件。', 'Check the date, time zone and filters.')],
+                        [400, text('查询条件无效，请检查年月、时区及筛选条件。', 'Check the year, month, time zone and filters.')],
                         [403, text('当前账号没有查看权限。', 'You do not have permission to view these records.')],
-                        [404, text('找不到指定机台或日曲线服务。', 'The tester or chart service was not found.')]
+                        [404, text('找不到指定机台或月曲线服务。', 'The tester or chart service was not found.')]
                     ]);
                     showMessage(errors.get(response.status) || text(`查询失败（${response.status}），请稍后重试。`, `Request failed (${response.status}). Try again later.`), 'error');
                     return;
@@ -876,7 +1032,7 @@
                 const body = await response.json();
                 if (request !== controller) return;
                 day = appendPage(day, body, query);
-                showMessage(text(`正在加载日曲线… ${day.loaded} / ${day.total}`, `Loading daily charts… ${day.loaded} / ${day.total}`), 'loading');
+                showMessage(text(`正在加载月曲线… ${day.loaded} / ${day.total}`, `Loading monthly charts… ${day.loaded} / ${day.total}`), 'loading');
             } while (day.next);
             refreshChoices([...day.panels.values()], previous);
             renderDay(day);
@@ -891,10 +1047,10 @@
         }
     }
 
-    let dateEdited = false;
+    let monthEdited = false;
     form.addEventListener('submit', event => { event.preventDefault(); load(); });
     form.addEventListener('input', event => {
-        if (event.target === fields.date) dateEdited = true;
+        if (event.target === monthField || event.target === legacyDateField) monthEdited = true;
         if (event.target === productInput) productSource = 'manual';
         if (queryFields.includes(event.target.name)) clearResults();
     });
@@ -904,15 +1060,18 @@
         if (queryFields.includes(name) || event.target === product) {
             clearResults();
             if (name === 'tester') fields.timeZoneId.value = fields.tester.selectedOptions[0].dataset.zone;
-            if (!dateEdited && (name === 'tester' || name === 'timeZoneId')) {
-                fields.date.value = fields.timeZoneId.selectedOptions[0]?.dataset.today || '';
+            if (!monthEdited && (name === 'tester' || name === 'timeZoneId')) {
+                const option = fields.timeZoneId.selectedOptions[0];
+                const month = option?.dataset.month || option?.dataset.today?.slice(0, 7) || '';
+                if (monthField) monthField.value = month;
+                else if (legacyDateField) legacyDateField.value = option?.dataset.today || `${month}-01`;
             }
         } else if (loadedDay) {
             if (name === 'testNest') refreshTemperatures([...loadedDay.panels.values()]);
             renderDay(loadedDay);
         }
     });
-    form.addEventListener('reset', () => { dateEdited = false; productSource = 'select'; clearResults(); });
+    form.addEventListener('reset', () => { monthEdited = false; productSource = 'select'; clearResults(); });
     details.querySelector('button').addEventListener('click', () => details.close());
     details.addEventListener('close', () => details.querySelector('tbody').replaceChildren());
     form.querySelector('[type=submit]').disabled = false;
