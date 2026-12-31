@@ -1,0 +1,12 @@
+{
+  "name": "product-day-chart-frontend-tests",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "test": "node product-day-chart.test.mjs",
+    "test:integration": "node product-day-chart-testserver-page.test.mjs"
+  },
+  "devDependencies": {
+    "jsdom": "27.4.0"
+  }
+}

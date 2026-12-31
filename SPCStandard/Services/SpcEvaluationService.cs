@@ -4,7 +4,7 @@ namespace SPCStandard.Services;
 
 // 统一输入模型：CSV、XLSX、XML 最终都会先转换成 TestInput，再进入同一套提交和判定逻辑。
 public record ItemInput(string ItemName, decimal? Value);
-public record PartInput(string PartName, List<ItemInput> Results, decimal Temperature = 25, string TestNest = "");
+public record PartInput(string PartName, List<ItemInput> Results, decimal Temperature = 25, string TestNest = "", string? SerialNumber = null);
 public record TestInput(string MachineName, string RequestId, List<PartInput> StandardParts, DateTimeOffset? TestedAt = null);
 
 // SPC 判定服务只负责“值和规则”的比较，不直接读写数据库。

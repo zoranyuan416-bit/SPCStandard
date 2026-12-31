@@ -15,7 +15,7 @@ namespace SPCStandard.Data.Migrations
         protected override void BuildModel(ModelBuilder modelBuilder)
         {
 #pragma warning disable 612, 618
-            modelBuilder.HasAnnotation("ProductVersion", "10.0.9");
+            modelBuilder.HasAnnotation("ProductVersion", "10.0.16");
 
             modelBuilder.Entity("Microsoft.AspNetCore.Identity.IdentityRole", b =>
                 {
@@ -436,6 +436,92 @@ namespace SPCStandard.Data.Migrations
                     b.ToTable("TestNests");
                 });
 
+            modelBuilder.Entity("SPCStandard.Models.ProductDayChartBaseline", b =>
+                {
+                    b.Property<long>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("INTEGER");
+
+                    b.Property<decimal>("CL")
+                        .HasColumnType("TEXT");
+
+                    b.Property<DateTime>("CreatedAtUtc")
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("CreatedBy")
+                        .IsRequired()
+                        .HasMaxLength(200)
+                        .HasColumnType("TEXT");
+
+                    b.Property<DateTime>("EffectiveFromUtc")
+                        .HasColumnType("TEXT");
+
+                    b.Property<DateTime?>("EffectiveToUtc")
+                        .HasColumnType("TEXT");
+
+                    b.Property<int>("MinimumSamples")
+                        .HasColumnType("INTEGER");
+
+                    b.Property<string>("Parameter")
+                        .IsRequired()
+                        .HasMaxLength(200)
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("ProductName")
+                        .IsRequired()
+                        .HasMaxLength(200)
+                        .HasColumnType("TEXT");
+
+                    b.Property<decimal>("Sigma")
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("SiteName")
+                        .IsRequired()
+                        .HasMaxLength(200)
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("Source")
+                        .IsRequired()
+                        .HasMaxLength(400)
+                        .HasColumnType("TEXT");
+
+                    b.Property<decimal>("Temperature")
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("TestNest")
+                        .IsRequired()
+                        .HasMaxLength(200)
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("TesterName")
+                        .IsRequired()
+                        .HasMaxLength(200)
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("Unit")
+                        .IsRequired()
+                        .HasMaxLength(40)
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("Version")
+                        .IsRequired()
+                        .HasMaxLength(100)
+                        .HasColumnType("TEXT");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("ProductName", "TesterName", "SiteName", "TestNest", "Temperature", "Parameter", "Unit", "EffectiveFromUtc", "EffectiveToUtc");
+
+                    b.ToTable("ProductDayChartBaselines", t =>
+                        {
+                            t.HasCheckConstraint("CK_ProductDayChartBaseline_EffectiveRange", "EffectiveToUtc IS NULL OR EffectiveToUtc > EffectiveFromUtc");
+
+                            t.HasCheckConstraint("CK_ProductDayChartBaseline_MinimumSamples", "MinimumSamples > 0");
+
+                            t.HasCheckConstraint("CK_ProductDayChartBaseline_Sigma", "Sigma > 0");
+                        });
+                });
+
             modelBuilder.Entity("SPCStandard.Models.Site", b =>
                 {
                     b.Property<int>("Id")
@@ -453,6 +539,11 @@ namespace SPCStandard.Data.Migrations
                     b.Property<string>("Name")
                         .IsRequired()
                         .HasMaxLength(200)
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("TimeZoneId")
+                        .IsRequired()
+                        .HasMaxLength(100)
                         .HasColumnType("TEXT");
 
                     b.HasKey("Id");
@@ -507,6 +598,13 @@ namespace SPCStandard.Data.Migrations
                     b.Property<int>("Result")
                         .HasColumnType("INTEGER");
 
+                    b.Property<string>("SerialNumberSnapshot")
+                        .HasMaxLength(200)
+                        .HasColumnType("TEXT");
+
+                    b.Property<int>("SerialNumberStatus")
+                        .HasColumnType("INTEGER");
+
                     b.Property<long>("SpcTestId")
                         .HasColumnType("INTEGER");
 
@@ -527,6 +625,8 @@ namespace SPCStandard.Data.Migrations
                     b.HasIndex("StandardPartId");
 
                     b.HasIndex("TestNestId");
+
+                    b.HasIndex("SerialNumberSnapshot", "Temperature", "TestNestId");
 
                     b.HasIndex("SpcTestId", "StandardPartId", "TestNestId", "Temperature")
                         .IsUnique();
@@ -575,6 +675,10 @@ namespace SPCStandard.Data.Migrations
                     b.Property<int>("Result")
                         .HasColumnType("INTEGER");
 
+                    b.Property<string>("SiteTimeZoneId")
+                        .IsRequired()
+                        .HasColumnType("TEXT");
+
                     b.Property<string>("Source")
                         .IsRequired()
                         .HasColumnType("TEXT");
@@ -598,6 +702,8 @@ namespace SPCStandard.Data.Migrations
                         .IsUnique();
 
                     b.HasIndex("MachineId", "ReceivedAt");
+
+                    b.HasIndex("MachineId", "TestedAt", "ReceivedAt");
 
                     b.ToTable("Tests");
                 });

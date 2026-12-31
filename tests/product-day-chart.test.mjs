@@ -1,0 +1,480 @@
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import { createRequire } from 'node:module';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const require = createRequire(import.meta.url);
+const { JSDOM, VirtualConsole } = require('jsdom');
+
+const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+const jsPath = process.env.PD_CHART_JS || path.join(root, 'SPCStandard/wwwroot/js/product-day-chart.js');
+const cssPath = path.join(root, 'SPCStandard/wwwroot/css/product-day-chart.css');
+
+const html = `<!doctype html>
+<html lang="en-US"><head></head><body>
+<form id="pd-query" data-api="/api/spc/product-day" data-test="/Test" data-page-size="2000" data-max-points="20000">
+  <select name="tester"><option value="" data-zone="UTC">All</option><option value="Tester A" data-zone="UTC">Tester A</option></select>
+  <input name="sn" value="">
+  <input name="date" type="date" value="2026-12-30" required>
+  <select name="timeZoneId" required><option value="UTC" data-iana="UTC" data-today="2026-12-30" selected>UTC</option></select>
+  <fieldset class="pd-parameters">
+    <input id="pd-all" type="radio" name="item" value="" checked><label for="pd-all">All</label>
+    <input id="pd-PCE" type="radio" name="item" value="PCE"><label for="pd-PCE">PCE</label>
+  </fieldset>
+  <select id="pd-product"><option value="">All</option><option value="P">P</option><option value="Q">Q</option></select>
+  <input id="pd-product-input" name="productName" value="">
+  <select name="temperature" disabled><option value="">All</option></select>
+  <select name="testNest" disabled><option value="">All</option></select>
+  <button type="submit" disabled>Show charts</button><button type="reset">Reset</button>
+</form>
+<div id="pd-message">Choose filters</div><a id="pd-login" hidden></a><div id="pd-warning" hidden></div>
+<div id="pd-results" aria-busy="false"></div>
+ <template id="pd-panel"><article class="pd-card pd-panel">
+   <header><h2></h2><button type="button" class="pd-review">Review points</button></header>
+   <table class="pd-limits"><tbody><tr><th></th><td></td><td></td><td></td><td></td><td></td><td></td></tr></tbody></table>
+   <div class="pd-baseline"></div>
+   <dl class="pd-control-meta"><div><dt>Version</dt><dd data-field="version"></dd></div><div><dt>Effective</dt><dd data-field="effective"></dd></div><div><dt>Source</dt><dd data-field="source"></dd></div><div><dt>matchKey</dt><dd data-field="matchKey"></dd></div></dl>
+   <ol class="pd-segments"></ol><div class="pd-legend"></div><div class="pd-plot"></div>
+   <div class="pd-inspect"><button type="button" class="pd-back">‹</button><output></output><button type="button" class="pd-forward">›</button></div>
+    <dl class="pd-rules"><div data-rule="rule1"><dt><span>Rule 1</span><small class="pd-rule-condition"></small></dt><dd><span class="pd-rule-status"></span><ul class="pd-rule-hits"></ul></dd></div><div data-rule="rule3"><dt><span>Rule 3</span><small class="pd-rule-condition"></small></dt><dd><span class="pd-rule-status"></span><ul class="pd-rule-hits"></ul></dd></div><div data-rule="rule8"><dt><span>Rule 8</span><small class="pd-rule-condition"></small></dt><dd><span class="pd-rule-status"></span><ul class="pd-rule-hits"></ul></dd></div><div data-rule="pts"><dt>PTS</dt><dd><span class="pd-rule-status"></span></dd></div><div data-rule="status"><dt>Status</dt><dd><span class="pd-rule-status"></span></dd></div></dl>
+    <section class="pd-rule-overview" hidden><h3>Rule summary</h3><ul class="pd-rule-overview-list"></ul><p class="pd-rule-overall"></p></section>
+   <a class="pd-point-details" hidden>Open selected point's test details</a>
+   <dl class="pd-pts-info"><div><dt>PTS sequence</dt><dd data-field="sequence"></dd></div><div><dt>Valid points</dt><dd data-field="validPointCount"></dd></div><div><dt>PTS source</dt><dd data-field="source"></dd></div><div><dt>Last valid point</dt><dd data-field="lastPoint"></dd></div><div><dt>Placeholder</dt><dd data-field="placeholder"></dd></div></dl>
+   <p class="pd-note" hidden></p>
+ </article></template>
+ <dialog id="pd-details"><button type="button">Close</button><p id="pd-detail-title"></p><p id="pd-detail-info"></p><section class="pd-detail-rule-overview"><h3>Detail rule status</h3><dl class="pd-detail-rules"></dl><p class="pd-detail-overall"></p></section><div class="pd-scroll"><table><tbody></tbody></table></div></dialog>
+</body></html>`;
+
+const point = (resultId, value, second) => ({
+    resultId, testId: resultId, testNo: `T-${resultId}`,
+    curveTime: `2026-12-30T0${second}:00:00Z`, receivedAt: `2026-12-30T0${second}:00:01Z`,
+    testedAt: `2026-12-30T0${second}:00:00Z`, timeSource: 'TestedAt',
+    machineName: 'Tester A', siteName: 'Site A', testNest: 'Nest A', temperature: 25,
+    parameter: 'PCE', unit: '%', value, target: 5, lower: 2, upper: 8,
+    result: 'Pass', partName: 'Part A', serialNumberStatus: 'Present', productSerialNumber: 'SN-A'
+});
+
+const rules = {
+    rule1: 'Calculated', rule3: 'NotConfigured', rule8: 'NotConfigured',
+    pts: 'Calculated', status: 'Calculated', message: null,
+    rule1HitEnd: { resultId: 102, sequence: 2, curveTime: '2026-12-30T01:00:00Z', baselineVersion: 'v1' },
+    rule1Hits: [{ resultId: 102, sequence: 2, curveTime: '2026-12-30T01:00:00Z', baselineVersion: 'v1' }],
+    rule3HitEnd: null, rule3Hits: [], rule8HitEnd: null, rule8Hits: [],
+    ptsInfo: { sequence: 2, validPointCount: 2, source: 'LastValidMeasurementOrdinal', status: 'Calculated', resultId: 102, curveTime: '2026-12-30T01:00:00Z', isPlaceholder: false },
+    validPointCount: 2
+};
+
+const response = ({ status = 'Ready', sigma = true } = {}) => {
+    const controlLine = {
+        status, lower: 2, upper: 8, target: 5, cl: 5, sigma: 1, ucl: 8, lcl: 2,
+        source: 'synthetic-baseline', message: null, version: 'v1',
+        effectiveFromUtc: '2026-12-30T00:00:00Z', effectiveToUtc: null,
+        matchKey: 'P|Tester A|Site A|Nest A|25|PCE|%'
+    };
+    if (sigma) {
+        // These are intentionally supplied by a simulated response. The real
+        // ProductDayChartControlLine DTO currently has no sigma properties.
+        controlLine.lower1Sigma = 4;
+        controlLine.upper1Sigma = 6;
+    }
+    return {
+        date: '2026-12-30', timeZoneId: 'UTC',
+        fromUtc: '2026-12-30T00:00:00Z', toUtcExclusive: '2026-12-31T00:00:00Z',
+        productSerialNumber: null,
+        paging: { page: 1, pageSize: 2000, totalPoints: 2, returnedPoints: 2, hasNextPage: false, truncated: false, nextPage: null },
+        groups: [{ machineName: 'Tester A', siteName: 'Site A', testNest: 'Nest A', temperature: 25,
+            parameter: 'PCE', unit: '%', points: [point(101, 0, 0), point(102, 5, 1)], controlLine, rules,
+            productName: null, controlLineSegments: [{ fromUtc: '2026-12-30T00:00:00Z', toUtcExclusive: null, controlLine }],
+            pts: rules.ptsInfo, validPointCount: 2 }]
+    };
+};
+
+const productResponse = productName => {
+    const body = response();
+    body.productName = productName;
+    body.productSerialNumber = 'SN-A';
+    body.paging = { page: 1, pageSize: 2000, totalPoints: 1, returnedPoints: 1, hasNextPage: false, truncated: false, nextPage: null };
+    body.groups[0].points = [Object.assign(point(productName === 'P' ? 201 : 202, 5, 1), { partName: productName })];
+    return body;
+};
+
+const waitForLoad = async () => {
+    for (let i = 0; i < 5; i++) await new Promise(resolve => setImmediate(resolve));
+};
+
+async function render(body, { expectedRequests = 1, setupBefore = null, setupAfter = null, maxPoints: configuredMaxPoints = null, responseStatus = 200 } = {}) {
+    const virtualConsole = new VirtualConsole();
+    const errors = [];
+    virtualConsole.on('jsdomError', error => errors.push(error));
+    const dom = new JSDOM(html, { url: 'https://isolated.invalid/ProductDayChart', runScripts: 'outside-only', virtualConsole });
+    const { window } = dom;
+    const style = window.document.createElement('style');
+    style.textContent = fs.readFileSync(cssPath, 'utf8');
+    window.document.head.append(style);
+    window.HTMLElement.prototype.scrollTo = () => {};
+    window.HTMLDialogElement.prototype.showModal = function () { this.open = true; };
+    window.HTMLDialogElement.prototype.close = function () {
+        if (this.open) { this.open = false; this.dispatchEvent(new window.Event('close')); }
+    };
+    window.ResizeObserver = class {
+        constructor(callback) { this.callback = callback; }
+        observe(element) { this.element = element; this.callback([{ target: element, contentRect: { width: 640, height: 208 } }]); }
+        disconnect() {}
+    };
+    const form = window.document.querySelector('#pd-query');
+    if (configuredMaxPoints !== null) form.dataset.maxPoints = String(configuredMaxPoints);
+    setupBefore?.(window);
+    const requests = [];
+    window.fetch = async (url, options) => {
+        requests.push({ url: String(url), options });
+        const search = new URL(String(url), window.location.href).searchParams;
+        const payload = typeof body === 'function' ? body(search) : body;
+        return { ok: responseStatus >= 200 && responseStatus < 300, status: responseStatus, redirected: false, json: async () => structuredClone(payload) };
+    };
+    window.eval(fs.readFileSync(jsPath, 'utf8'));
+    setupAfter?.(window);
+    form.dispatchEvent(new window.Event('submit', { bubbles: true, cancelable: true }));
+    for (let i = 0; i < 100 && requests.length < expectedRequests; i++) await new Promise(resolve => setImmediate(resolve));
+    await waitForLoad();
+    assert.equal(requests.length, expectedRequests, `expected ${expectedRequests} groups request(s), got ${requests.length}: ${requests.map(x => x.url).join(' | ')}`);
+    assert.equal(window.document.querySelector('#pd-results').getAttribute('aria-busy'), 'false');
+    assert.equal(errors.length, 0, errors.map(error => error.message).join('\n'));
+    return { dom, document: window.document, requests };
+}
+
+const colors = {
+    value: '#105bc4', cl: '#218136', ucl: '#ce263a', lcl: '#ce263a',
+    upper1Sigma: '#c05a03', lower1Sigma: '#c05a03'
+};
+const labels = ['Value', 'CL', 'UCL', 'LCL', 'Upper 1σ', 'Lower 1σ'];
+const values = { cl: '5', ucl: '8', lcl: '2', upper1Sigma: '6', lower1Sigma: '4' };
+
+const configured = await render(response());
+const configuredPanel = configured.document.querySelector('.pd-panel');
+assert.ok(configuredPanel, 'configured groups response should render a panel');
+assert.deepEqual([...configuredPanel.querySelectorAll('.pd-limits tbody tr > *')].map(cell => cell.textContent),
+    ['PCE %', '8', '5', '2', '1', '6', '4']);
+assert.deepEqual([...configuredPanel.querySelectorAll('.pd-legend span')].map(entry => entry.textContent), labels);
+const configuredSvg = configuredPanel.querySelector('.pd-plot svg');
+assert.equal(configuredSvg.querySelectorAll('.pd-line').length, 6, 'value plus five configured lines should render');
+for (const key of Object.keys(colors)) {
+    const chartLine = configuredSvg.querySelector(`.${'pd-' + key}`);
+    const legendLine = [...configuredPanel.querySelectorAll('.pd-legend span')]
+        .find(entry => entry.textContent === labels[['value', 'cl', 'ucl', 'lcl', 'upper1Sigma', 'lower1Sigma'].indexOf(key)])
+        ?.querySelector('line');
+    assert.ok(chartLine, `SVG should contain ${key}`);
+    assert.ok(legendLine, `legend should contain ${key}`);
+    assert.equal(chartLine.getAttribute('stroke'), colors[key], `${key} SVG color`);
+    assert.equal(legendLine.getAttribute('stroke'), colors[key], `${key} legend color`);
+     if (key !== 'value') assert.match(chartLine.querySelector('title').textContent,
+        new RegExp(`^${labels[['value', 'cl', 'ucl', 'lcl', 'upper1Sigma', 'lower1Sigma'].indexOf(key)]}: ${values[key]} ·`), `${key} SVG value`);
+    const computed = configured.dom.window.getComputedStyle(chartLine).stroke;
+    assert.ok(computed === colors[key] || computed.includes(colors[key]), `${key} stylesheet color: ${computed}`);
+}
+assert.equal(configuredSvg.querySelectorAll('.pd-dot').length, 2, 'zero remains a plotted value');
+assert.match(configuredSvg.querySelector('.pd-dot title').textContent, /0 %/, 'zero remains Value semantics');
+
+// Build a fully synthetic response so this regression has no dependency on
+// captured data or a checked-in sample.
+const hitPoint = (resultId, value, index) => ({
+    ...point(resultId, value, index), testId: resultId - 1000,
+    testNo: `synthetic-${index + 1}`, machineName: 'Tester-Hit', siteName: 'Hit Site',
+    testNest: 'Nest-Hit', parameter: 'PCE', unit: 'u', target: null, lower: 1, upper: 30,
+    partName: 'P-HIT', productSerialNumber: 'SN-HIT'
+});
+const hitPoints = [10, 10.1, 10.2, 10.3, 10.4, 10.5, null, 20.2]
+    .map((value, index) => hitPoint(31001 + index, value, index));
+const hitLine = (version, source, cl, sigma, fromUtc, toUtcExclusive = null) => ({
+    status: 'Ready', lower: cl - 3 * sigma, upper: cl + 3 * sigma, target: null,
+    source, message: null, cl, sigma, ucl: cl + 3 * sigma, lcl: cl - 3 * sigma,
+    upper1Sigma: cl + sigma, lower1Sigma: cl - sigma, version, effectiveFromUtc: fromUtc,
+    effectiveToUtc: toUtcExclusive, matchKey: 'P-HIT|Tester-Hit|Hit Site|Nest-Hit|25|PCE|u'
+});
+const hitRules = {
+    rule1: 'Calculated', rule3: 'Calculated', rule8: 'NotEnoughData', pts: 'Calculated',
+    status: 'NotEnoughData', message: '部分规则缺少连续的有效日内点位。未显示为通过。',
+    rule1HitEnd: null, rule3HitEnd: { resultId: 31006, sequence: 6,
+        curveTime: '2026-12-30T05:00:00Z', baselineVersion: 'hit-v1' }, rule8HitEnd: null,
+    rule1Hits: [], rule3Hits: [{ resultId: 31006, sequence: 6,
+        curveTime: '2026-12-30T05:00:00Z', baselineVersion: 'hit-v1' }], rule8Hits: [],
+    ptsInfo: { sequence: 8, validPointCount: 7, source: 'LastValidMeasurementOrdinal',
+        status: 'Calculated', resultId: 31008, curveTime: '2026-12-30T07:00:00Z', isPlaceholder: false },
+    validPointCount: 7
+};
+const hitV1 = hitLine('hit-v1', 'synthetic-baseline-a', 10, 0.5,
+    '2026-12-30T00:00:00Z', '2026-12-30T06:00:00Z');
+const hitV2 = hitLine('hit-v2', 'synthetic-baseline-b', 20, 0.25, '2026-12-30T06:00:00Z');
+const ruleHitResponse = response();
+ruleHitResponse.productSerialNumber = 'SN-HIT';
+ruleHitResponse.productName = 'P-HIT';
+ruleHitResponse.paging = { page: 1, pageSize: 2000, totalPoints: 8, returnedPoints: 8,
+    hasNextPage: false, truncated: false, nextPage: null };
+ruleHitResponse.groups[0] = {
+    ...ruleHitResponse.groups[0], machineName: 'Tester-Hit', siteName: 'Hit Site', testNest: 'Nest-Hit',
+    parameter: 'PCE', unit: 'u', points: hitPoints, controlLine: hitV2, rules: hitRules,
+    productName: 'P-HIT', controlLineSegments: [
+        { fromUtc: hitV1.effectiveFromUtc, toUtcExclusive: hitV1.effectiveToUtc, controlLine: hitV1 },
+        { fromUtc: hitV2.effectiveFromUtc, toUtcExclusive: null, controlLine: hitV2 }
+    ], pts: hitRules.ptsInfo, validPointCount: 7
+};
+const ruleHit = await render(ruleHitResponse, {
+    setupBefore: window => {
+        window.document.querySelector('[name="sn"]').value = 'SN-HIT';
+        window.document.querySelector('#pd-product-input').value = 'P-HIT';
+    }
+});
+const ruleHitPanel = ruleHit.document.querySelector('.pd-panel');
+assert.ok(ruleHitPanel, 'Rule 3 synthetic response should render a panel');
+assert.match(ruleHitPanel.querySelector('[data-rule="rule3"] .pd-rule-condition')?.textContent || '',
+    /Six consecutive valid points/);
+assert.equal(ruleHitPanel.querySelector('[data-rule="rule3"] .pd-rule-status').textContent, 'Calculated');
+assert.match(ruleHitPanel.querySelector('[data-rule="rule3"] .pd-rule-hits').textContent, /Result 31006 · #6/);
+assert.equal(ruleHitPanel.querySelector('[data-rule="rule8"] .pd-rule-status').textContent, 'Not enough data');
+assert.match(ruleHitPanel.querySelector('[data-rule="rule8"] .pd-rule-condition')?.textContent || '',
+    /Eight consecutive valid points, each strictly outside the ±1σ band, with points on both sides.*Insufficient samples.*Total valid points: 7/);
+assert.equal(ruleHitPanel.querySelector('[data-rule="status"] .pd-rule-status').textContent, 'Not enough data');
+assert.equal(ruleHitPanel.querySelector('[data-rule="status"] dd').title, 'NotEnoughData');
+assert.match(ruleHitPanel.querySelector('.pd-rule-overview')?.textContent || '', /Rule 3.*Result 31006.*Rule 8.*Not enough data/s);
+const englishReason = 'Overall status: Not enough data · Some rules lack consecutive valid points for the day. No pass is reported.';
+assert.equal(ruleHitPanel.querySelector('.pd-rule-overall').textContent, englishReason);
+assert.doesNotMatch(ruleHitPanel.querySelector('.pd-note').textContent, /\p{Script=Han}/u);
+const pointDetails = ruleHitPanel.querySelector('.pd-point-details');
+const openUrls = [];
+pointDetails.addEventListener('click', event => {
+    event.preventDefault();
+    openUrls.push(pointDetails.getAttribute('href'));
+});
+ruleHitPanel.querySelector('.pd-dot[data-index="5"]').dispatchEvent(new ruleHit.dom.window.MouseEvent('click', { bubbles: true }));
+assert.deepEqual(openUrls, ['/Test?id=30006&resultId=31006#result-31006']);
+assert.match(ruleHitPanel.querySelector('output').textContent, /^6 \/ 8/);
+const nextPoint = ruleHitPanel.querySelector('.pd-forward');
+nextPoint.focus();
+nextPoint.dispatchEvent(new ruleHit.dom.window.KeyboardEvent('keydown', { key: 'ArrowLeft', bubbles: true, cancelable: true }));
+assert.match(ruleHitPanel.querySelector('output').textContent, /^5 \/ 8/);
+pointDetails.focus();
+assert.equal(ruleHit.document.activeElement, pointDetails);
+assert.equal(pointDetails.getAttribute('href'), '/Test?id=30005&resultId=31005#result-31005');
+ruleHitPanel.querySelector('.pd-review').click();
+assert.match(ruleHit.document.querySelector('.pd-detail-rules')?.textContent || '', /Rule 3.*Result 31006.*#6/s);
+assert.match(ruleHit.document.querySelector('.pd-detail-rules')?.textContent || '', /Rule 8.*Not enough data.*with points on both sides.*Total valid points: 7/s);
+assert.equal(ruleHit.document.querySelector('.pd-detail-overall').textContent, englishReason);
+assert.equal(ruleHit.document.querySelector('.pd-scroll tbody tr:nth-child(6) a').getAttribute('href'), openUrls[0]);
+const ruleHitZh = await render(ruleHitResponse, {
+    setupBefore: window => {
+        window.document.documentElement.lang = 'zh-CN';
+        window.document.querySelector('[name="sn"]').value = 'SN-HIT';
+        window.document.querySelector('#pd-product-input').value = 'P-HIT';
+    }
+});
+const ruleHitZhPanel = ruleHitZh.document.querySelector('.pd-panel');
+assert.match(ruleHitZhPanel.querySelector('[data-rule="rule3"] .pd-rule-condition').textContent, /连续 6 个有效点严格单调/);
+assert.match(ruleHitZhPanel.querySelector('[data-rule="rule8"] .pd-rule-condition').textContent,
+    /连续 8 个有效点，每点严格位于 ±1σ 区间外，且上下两侧均有点.*有效点总数：7/);
+ruleHitZhPanel.querySelector('.pd-review').click();
+assert.match(ruleHitZh.document.querySelector('.pd-detail-rules').textContent, /结果 31006 · #6.*上下两侧均有点.*有效点总数：7/s);
+assert.match(ruleHitZh.document.querySelector('.pd-detail-overall').textContent, /总体状态: 数据不足.*部分规则缺少连续的有效日内点位/);
+console.log('PASS captured Cookie response DOM: EN/ZH Rule 8 and overall reason, Rule 3 #6, mouse link and keyboard point selection');
+for (const { document } of [ruleHit, ruleHitZh]) {
+    console.log(document.querySelector('.pd-rule-overview [data-rule="rule8"]').textContent);
+    console.log(document.querySelector('.pd-rule-overall').textContent);
+}
+
+const missingIdentifiers = response();
+missingIdentifiers.groups[0].points[0].testId = 'https://untrusted.invalid/';
+missingIdentifiers.groups[0].points[1].resultId = null;
+const invalidLink = await render(missingIdentifiers);
+const invalidLinkPanel = invalidLink.document.querySelector('.pd-panel');
+const invalidLinkNode = invalidLinkPanel.querySelector('.pd-point-details');
+assert.equal(invalidLinkNode.hidden, true);
+assert.equal(invalidLinkNode.getAttribute('href'), null);
+invalidLinkPanel.querySelector('.pd-forward').click();
+assert.equal(invalidLinkNode.getAttribute('href'), '/Test?id=102');
+
+const configuredWithoutSigma = await render(response({ sigma: false }));
+const noSigmaPanel = configuredWithoutSigma.document.querySelector('.pd-panel');
+assert.deepEqual([...noSigmaPanel.querySelectorAll('.pd-limits tbody tr > *')].map(cell => cell.textContent),
+    ['PCE %', '8', '5', '2', '1', '—', '—'], 'actual DTO shape keeps missing sigma bands as unavailable');
+assert.deepEqual([...noSigmaPanel.querySelectorAll('.pd-legend span')].map(entry => entry.textContent), ['Value', 'CL', 'UCL', 'LCL']);
+assert.equal(noSigmaPanel.querySelectorAll('.pd-plot .pd-upper1Sigma, .pd-plot .pd-lower1Sigma').length, 0);
+assert.match(noSigmaPanel.querySelector('.pd-note').textContent, /response does not provide complete/);
+
+const unconfigured = await render(response({ status: 'NotConfigured', sigma: true }));
+const unconfiguredPanel = unconfigured.document.querySelector('.pd-panel');
+assert.equal(unconfiguredPanel.querySelector('.pd-baseline').title, 'NotConfigured');
+assert.deepEqual([...unconfiguredPanel.querySelectorAll('.pd-limits tbody tr > *')].map(cell => cell.textContent),
+    ['PCE %', '—', '—', '—', '—', '—', '—'], 'unconfigured status cannot expose supplied numbers');
+assert.deepEqual([...unconfiguredPanel.querySelectorAll('.pd-legend span')].map(entry => entry.textContent), ['Value']);
+assert.equal(unconfiguredPanel.querySelectorAll('.pd-plot .pd-line').length, 1, 'unconfigured chart has only Value');
+assert.deepEqual([...unconfiguredPanel.querySelectorAll('.pd-rules dd')].map(cell => cell.title),
+    ['Calculated', 'NotConfigured', 'NotConfigured', 'Calculated', 'Calculated']);
+assert.match(unconfiguredPanel.querySelector('[data-rule="rule3"] .pd-rule-condition').textContent, /Not configured/);
+assert.match(unconfiguredPanel.querySelector('.pd-rule-overview').textContent, /Rule 3.*Not configured/);
+assert.match(unconfiguredPanel.querySelector('[data-rule="rule3"] .pd-rule-condition').textContent, /Not configured/);
+assert.match(unconfiguredPanel.querySelector('.pd-rule-overview').textContent, /Rule 3.*Not configured/);
+const segmented = response();
+const firstLine = structuredClone(segmented.groups[0].controlLine);
+const secondLine = { ...firstLine, version: 'v2', cl: 10, sigma: 1, ucl: 13, lcl: 7,
+    upper1Sigma: 11, lower1Sigma: 9, matchKey: 'P|Tester A|Site A|Nest A|25|PCE|%',
+    effectiveFromUtc: '2026-12-30T01:00:00Z' };
+segmented.groups[0].controlLine = secondLine;
+segmented.groups[0].points = [point(501, 8, 0), point(502, null, 1), point(503, 12, 2)];
+segmented.groups[0].controlLineSegments = [
+    { fromUtc: '2026-12-30T00:00:00Z', toUtcExclusive: null, controlLine: firstLine },
+    { fromUtc: '2026-12-30T01:00:00Z', toUtcExclusive: null, controlLine: secondLine }
+];
+segmented.groups[0].rules = { ...rules, rule1Hits: [
+    { resultId: 503, sequence: 3, curveTime: '2026-12-30T02:00:00Z', baselineVersion: 'v2' }
+] };
+segmented.groups[0].pts = { sequence: 3, validPointCount: 2, source: 'LastValidMeasurementOrdinal', status: 'Calculated', resultId: 503, curveTime: '2026-12-30T02:00:00Z', isPlaceholder: false };
+segmented.groups[0].validPointCount = 2;
+segmented.paging.totalPoints = segmented.paging.returnedPoints = 3;
+const split = await render(segmented);
+const splitPanel = split.document.querySelector('.pd-panel');
+const splitSvg = splitPanel.querySelector('.pd-plot svg');
+assert.equal(splitPanel.querySelectorAll('.pd-segments li').length, 2, 'each control-line segment is listed');
+assert.equal(splitSvg.querySelectorAll('.pd-cl[data-segment-index]').length, 2, 'each segment gets its own CL line');
+assert.equal(splitSvg.querySelectorAll('.pd-value[data-segment-index]').length, 2, 'value paths are independent per segment');
+assert.ok([...splitSvg.querySelectorAll('.pd-value')].every(path => path.getAttribute('d').startsWith('M') && !path.getAttribute('d').includes('L')),
+    'null point and segment changes prevent cross-segment value joins');
+assert.equal(splitPanel.querySelector('[data-field="version"]').textContent, 'v2');
+assert.equal(splitPanel.querySelectorAll('.pd-rule-hits li').length, 1, 'rule hit details are rendered');
+assert.match(splitPanel.querySelector('.pd-pts-info [data-field="sequence"]').textContent, /^3$/);
+assert.match(splitPanel.querySelector('.pd-pts-info [data-field="validPointCount"]').textContent, /^2$/);
+const ruleSample = (values, rule1Hits, rule8Hit) => {
+    const sample = response();
+    sample.groups[0].points = values.map((value, index) => Object.assign(point(700 + index, value, index), { curveTime: `2026-12-30T0${index}:00:00Z` }));
+    sample.groups[0].rules = { ...rules,
+        rule1: 'Calculated', rule8: 'Calculated',
+        rule1Hits: rule1Hits.map(index => ({ resultId: 700 + index, sequence: index + 1, curveTime: `2026-12-30T0${index}:00:00Z`, baselineVersion: 'v1' })),
+        rule1HitEnd: rule1Hits.length ? { resultId: 700 + rule1Hits.at(-1), sequence: rule1Hits.at(-1) + 1, curveTime: `2026-12-30T0${rule1Hits.at(-1)}:00:00Z`, baselineVersion: 'v1' } : null,
+        rule8Hits: rule8Hit === null ? [] : [{ resultId: 700 + rule8Hit, sequence: rule8Hit + 1, curveTime: `2026-12-30T0${rule8Hit}:00:00Z`, baselineVersion: 'v1' }],
+        rule8HitEnd: rule8Hit === null ? null : { resultId: 700 + rule8Hit, sequence: rule8Hit + 1, curveTime: `2026-12-30T0${rule8Hit}:00:00Z`, baselineVersion: 'v1' },
+        validPointCount: values.length
+    };
+    sample.groups[0].validPointCount = values.length;
+    sample.groups[0].pts = { ...rules.ptsInfo, sequence: values.length, validPointCount: values.length, resultId: 700 + values.length - 1, curveTime: `2026-12-30T0${values.length - 1}:00:00Z` };
+    sample.paging.totalPoints = sample.paging.returnedPoints = values.length;
+    return sample;
+};
+const eightTwelve = await render(ruleSample([8, 8, 8, 8, 12, 12, 12, 12], [], 7));
+assert.equal(eightTwelve.document.querySelectorAll('[data-rule="rule1"] .pd-rule-hits li').length, 0, '8x8/12x4 has no Rule 1 hits');
+assert.equal(eightTwelve.document.querySelectorAll('[data-rule="rule8"] .pd-rule-hits li').length, 1, '8x8/12x4 has one Rule 8 hit');
+assert.match(eightTwelve.document.querySelector('.pd-rule-overview').textContent, /Rule 1.*No hits/);
+assert.match(eightTwelve.document.querySelector('.pd-rule-overview').textContent, /Rule 1.*No hits/);
+const sixFourteen = await render(ruleSample([6, 6, 6, 6, 14, 14, 14, 14], [0, 1, 2, 3, 4, 5, 6, 7], 7));
+assert.equal(sixFourteen.document.querySelectorAll('[data-rule="rule1"] .pd-rule-hits li').length, 8, '6x4/14x4 has eight Rule 1 hits');
+assert.equal(sixFourteen.document.querySelectorAll('[data-rule="rule8"] .pd-rule-hits li').length, 1, '6x4/14x4 has one Rule 8 hit');
+
+const unknown = response();
+unknown.groups[0].controlLine.status = 'FutureStatus';
+unknown.groups[0].controlLineSegments[0].controlLine.status = 'FutureStatus';
+unknown.groups[0].rules = { ...rules, rule1: 'FutureStatus', rule3: 'FutureStatus', rule8: 'FutureStatus', pts: 'FutureStatus', status: 'FutureStatus' };
+unknown.groups[0].pts = { ...rules.ptsInfo, source: 'FuturePtsSource' };
+unknown.groups[0].points[0].result = 'FuturePointResult';
+const unknownRendered = await render(unknown);
+const unknownPanel = unknownRendered.document.querySelector('.pd-panel');
+assert.equal(unknownPanel.querySelector('.pd-baseline').textContent.includes('Unknown'), true, 'unknown control status is conservative');
+assert.equal(unknownPanel.querySelectorAll('.pd-plot .pd-line').length, 1, 'unknown control status cannot draw control lines');
+assert.ok([...unknownPanel.querySelectorAll('.pd-rules dd')].every(cell => cell.textContent.includes('Unknown')), 'unknown rule enums never become pass');
+assert.match(unknownPanel.querySelector('.pd-pts-info [data-field="source"]').textContent, /Unknown/);
+assert.match(unknownPanel.querySelector('.pd-rule-overview').textContent, /Rule 3.*Unknown.*Status unknown/);
+assert.match(unknownPanel.querySelector('.pd-rule-overview').textContent, /Rule 3.*Unknown.*Status unknown/);
+unknownPanel.querySelector('.pd-review').click();
+assert.equal(unknownRendered.document.querySelector('.pd-scroll tbody tr td:nth-child(10)').textContent, 'Unknown', 'unknown point result is conservative');
+for (const status of ['NotEnoughData', 'InvalidLimits', 'NotCalculated']) {
+    const state = response({ status });
+    const rendered = await render(state);
+    const panel = rendered.document.querySelector('.pd-panel');
+    assert.equal(panel.querySelector('.pd-baseline').title, status, `${status} remains visible`);
+    assert.equal(panel.querySelectorAll('.pd-plot .pd-line').length, 1, `${status} never draws control lines`);
+}
+
+const empty = response();
+empty.groups[0].points = [point(601, null, 0), point(602, null, 1)];
+empty.groups[0].validPointCount = 0;
+empty.groups[0].pts = { sequence: null, validPointCount: 0, source: 'LastValidMeasurementOrdinal', status: 'NotEnoughData', resultId: null, curveTime: null, isPlaceholder: true };
+empty.groups[0].rules = { ...rules, rule1: 'Calculated', rule3: 'Calculated', rule8: 'Calculated', pts: 'Calculated', status: 'Calculated' };
+empty.paging.totalPoints = empty.paging.returnedPoints = 2;
+const emptyRendered = await render(empty);
+const emptyPanel = emptyRendered.document.querySelector('.pd-panel');
+assert.equal(emptyPanel.querySelector('.pd-baseline').title, 'NotEnoughData', 'traceable baseline with only null values is not calculated');
+assert.ok([...emptyPanel.querySelectorAll('.pd-rules dd')].every(cell => cell.title === 'NotEnoughData'), 'all-null series rules are not pass');
+assert.equal(emptyPanel.querySelectorAll('.pd-plot .pd-line').length, 1, 'all-null series has no control lines');
+assert.equal(emptyPanel.querySelector('.pd-pts-info [data-field="placeholder"]').textContent, 'Yes');
+const noData = response();
+noData.groups = [];
+noData.paging = { page: 1, pageSize: 2000, totalPoints: 0, returnedPoints: 0, hasNextPage: false, truncated: false, nextPage: null };
+const noDataRendered = await render(noData);
+assert.equal(noDataRendered.document.querySelectorAll('.pd-panel').length, 0, 'empty response has no synthetic chart panel');
+assert.match(noDataRendered.document.querySelector('#pd-message').textContent, /No matching records/);
+
+const unauthorized = await render(response(), { responseStatus: 401 });
+assert.equal(unauthorized.document.querySelector('#pd-login').hidden, false, '401 response exposes sign-in action');
+assert.match(unauthorized.document.querySelector('#pd-message').textContent, /Session expired/);
+
+const dropdown = await render(search => productResponse(search.get('productName')), {
+    setupBefore: window => {
+        window.document.querySelector('[name="sn"]').value = 'SN-A';
+        window.document.querySelector('#pd-product').value = 'P';
+    }
+});
+const dropdownRequest = new URL(dropdown.requests[0].url, 'https://isolated.invalid');
+assert.equal(dropdownRequest.searchParams.get('productName'), 'P', 'dropdown selection is sent to the server');
+assert.equal(dropdownRequest.searchParams.get('sn'), 'SN-A', 'dropdown query keeps the SN filter');
+assert.equal(dropdown.document.querySelectorAll('.pd-dot').length, 1);
+assert.match(dropdown.document.querySelector('.pd-panel h2').textContent, /^P · /);
+assert.match(dropdown.document.querySelector('.pd-dot title').textContent, /· P ·/);
+
+const manual = await render(search => productResponse(search.get('productName')), {
+    setupBefore: window => {
+        window.document.querySelector('[name="sn"]').value = 'SN-A';
+        window.document.querySelector('#pd-product').value = 'P';
+        window.document.querySelector('#pd-product-input').value = 'Q';
+    }
+});
+const manualRequest = new URL(manual.requests[0].url, 'https://isolated.invalid');
+assert.equal(manualRequest.searchParams.get('productName'), 'Q', 'manual input takes precedence without changing the dropdown');
+assert.equal(manualRequest.searchParams.get('sn'), 'SN-A', 'manual query keeps the SN filter');
+assert.equal(manual.document.querySelector('#pd-product').value, 'P');
+assert.equal(manual.document.querySelector('#pd-product-input').value, 'Q');
+assert.match(manual.document.querySelector('.pd-panel h2').textContent, /^Q · /);
+assert.match(manual.document.querySelector('.pd-dot title').textContent, /· Q ·/);
+
+const switched = await render(search => productResponse(search.get('productName')), {
+    setupAfter: window => {
+        const input = window.document.querySelector('#pd-product-input');
+        input.value = 'Q';
+        input.dispatchEvent(new window.Event('input', { bubbles: true }));
+        const select = window.document.querySelector('#pd-product');
+        select.value = 'P';
+        select.dispatchEvent(new window.Event('change', { bubbles: true }));
+    }
+});
+const switchedRequest = new URL(switched.requests[0].url, 'https://isolated.invalid');
+assert.equal(switchedRequest.searchParams.get('productName'), 'P', 'selecting the dropdown after manual input changes the active source');
+assert.equal(switched.document.querySelector('#pd-product-input').value, 'Q', 'changing source retains the manual value');
+
+const capPage = page => {
+    const body = productResponse('P');
+    const first = page === 1 ? 301 : 303;
+    body.paging = { page, pageSize: 2, totalPoints: 4, returnedPoints: 2, hasNextPage: true, truncated: true, nextPage: page + 1 };
+    body.groups[0].points = [Object.assign(point(first, 1, 1), { partName: 'P' }), Object.assign(point(first + 1, 2, 2), { partName: 'P' })];
+    return body;
+};
+const capped = await render(search => capPage(Number(search.get('page'))), {
+    maxPoints: 3,
+    setupBefore: window => {
+        window.document.querySelector('[name="sn"]').value = 'SN-A';
+        window.document.querySelector('#pd-product').value = 'P';
+    },
+    expectedRequests: 2
+});
+assert.deepEqual(capped.requests.map(request => new URL(request.url, 'https://isolated.invalid').searchParams.get('page')), ['1', '2'],
+    'page stops after maxPoints even when the second response advertises another page');
+assert.equal(capped.document.querySelector('#pd-warning').hidden, false, 'page reports the capped result as truncated');
+assert.match(capped.document.querySelector('#pd-message').textContent, /3 \/ 4 points/);
+
+console.log(`PASS ProductDayChart DOM/SVG regression: configured=${configuredPanel.querySelectorAll('.pd-dot').length} points, ` +
+    `configured-lines=${configuredSvg.querySelectorAll('.pd-line').length}, no-sigma-lines=${noSigmaPanel.querySelectorAll('.pd-plot .pd-line').length}, ` +
+    `unconfigured-lines=${unconfiguredPanel.querySelectorAll('.pd-plot .pd-line').length}, js=${jsPath}`);

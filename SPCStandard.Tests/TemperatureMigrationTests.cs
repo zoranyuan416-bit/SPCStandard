@@ -21,7 +21,7 @@ public class TemperatureMigrationTests
         var hash = Convert.ToHexString(SHA256.HashData(JsonSerializer.SerializeToUtf8Bytes(new
         {
             MachineName = "机台", RequestId = "request",
-            StandardParts = new[] { new { PartName = "标准件", Results = new[] { new ItemInput("电流", 1.5m) } } }, TestedAt = (DateTimeOffset?)null
+            StandardParts = new[] { new { PartName = "标准件", Results = new[] { new ItemInput("电流", 1.5m) }, Temperature = 25m, TestNest = "LeftA" } }, TestedAt = (DateTimeOffset?)null
         })));
         command.Parameters.AddWithValue("$hash", hash);
         command.CommandText = """
@@ -56,8 +56,9 @@ public class TemperatureMigrationTests
         Assert.Equal(new DateTime(2026,1,1,9,0,0), test.ExpireAt);
         var clock = new TestClock();
         var service = new SpcTestService(db, new WriteCoordinator(), new SpcEvaluationService(), new AuditService(db, clock), clock);
-        var input = new TestInput("机台", "request", [new("标准件", [new("电流", 1.5m)], 25)]);
-        await Assert.ThrowsAsync<BusinessException>(() => service.SubmitAsync(input, "user", [1], "test.json", "JSON"));
+        var input = new TestInput("机台", "request", [new("标准件", [new("电流", 1.5m)], 25, "LeftA")]);
+        var replay = await service.SubmitAsync(input, "user", [1], "test.json", "JSON");
+        Assert.Equal(test.Id, replay.Id);
         await service.SubmitAsync(input with { RequestId = "new", StandardParts = [input.StandardParts[0] with { TestNest = "LeftA" }] }, "user", [1], "test.json", "JSON");
         Assert.Single(await db.TemperatureStatuses.ToListAsync());
         command.CommandText = "PRAGMA foreign_key_check;";

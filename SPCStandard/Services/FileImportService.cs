@@ -91,8 +91,11 @@ public class FileImportService(WriteCoordinator writes, TimeProvider time)
         if (rows.Count < 2) throw new BusinessException("需要表头和至少一行数据。");
         var headers = rows[0].Select(x => x.Trim()).ToArray();
         if (headers.Any(string.IsNullOrEmpty) || headers.Distinct().Count() != headers.Length) throw new BusinessException("表头为空或重复。");
-        var keys = headers.Select(x => x.ToUpperInvariant()).ToArray();
-        var reserved = keys.Where(x => x is "MACHINENAME" or "PARTNAME" or "ITEMNAME" or "VALUE" or "TEMPERATURE" or "TESTNEST").ToArray();
+        // SerialNumber/ProductSN are optional input columns.  They are copied
+        // into the historical test snapshot by SpcTestService; absent columns
+        // retain the existing asset-based submission behaviour.
+        var keys = headers.Select(x => x.ToUpperInvariant() switch { "PRODUCTSN" or "PRODUCTSERIALNUMBER" => "SERIALNUMBER", var key => key }).ToArray();
+        var reserved = keys.Where(x => x is "MACHINENAME" or "PARTNAME" or "ITEMNAME" or "VALUE" or "TEMPERATURE" or "TESTNEST" or "SERIALNUMBER").ToArray();
         if (reserved.Distinct().Count() != reserved.Length) throw new BusinessException("固定表头重复。");
         var partColumn = Array.IndexOf(keys, "PARTNAME");
         var machineColumn = Array.IndexOf(keys, "MACHINENAME");
@@ -100,17 +103,18 @@ public class FileImportService(WriteCoordinator writes, TimeProvider time)
         var valueColumn = Array.IndexOf(keys, "VALUE");
         var temperatureColumn = Array.IndexOf(keys, "TEMPERATURE");
         var nestColumn = Array.IndexOf(keys, "TESTNEST");
+        var serialColumn = Array.IndexOf(keys, "SERIALNUMBER");
         var selectedNest = string.IsNullOrWhiteSpace(selectedTestNest) ? null : AssetService.Name(selectedTestNest);
         if (nestColumn < 0 && selectedNest is null) throw new BusinessException("缺少TestNest载台列，请选择载台或使用新版模板。");
         if (keys.Contains("CONDITIONNAME")) throw new BusinessException("不再支持测试条件名称，请使用Temperature数值温度列。");
         if (partColumn < 0) throw new BusinessException("缺少PartName（标准件名称）列，请使用新版名称模板。");
         var longFormat = itemColumn >= 0 || valueColumn >= 0;
-        if (longFormat && (itemColumn < 0 || valueColumn < 0 || keys.Any(x => x is not ("MACHINENAME" or "PARTNAME" or "ITEMNAME" or "VALUE" or "TEMPERATURE" or "TESTNEST"))))
+        if (longFormat && (itemColumn < 0 || valueColumn < 0 || keys.Any(x => x is not ("MACHINENAME" or "PARTNAME" or "ITEMNAME" or "VALUE" or "TEMPERATURE" or "TESTNEST" or "SERIALNUMBER"))))
             throw new BusinessException("长表仅允许MachineName、PartName、TestNest、Temperature、ItemName、Value列。");
-        var dataColumns = Enumerable.Range(0, headers.Length).Where(i => i != machineColumn && i != partColumn && i != temperatureColumn && i != nestColumn).ToArray();
+        var dataColumns = Enumerable.Range(0, headers.Length).Where(i => i != machineColumn && i != partColumn && i != temperatureColumn && i != nestColumn && i != serialColumn).ToArray();
         if (dataColumns.Length == 0) throw new BusinessException("没有测试项目列。");
         // 字典键就是后续判定的标准件维度：同一标准件、同一载台、同一温度合并为一颗 PartInput。
-        var parts = new Dictionary<(string Name, string TestNest, decimal Temperature), List<ItemInput>>();
+        var parts = new Dictionary<(string Name, string TestNest, decimal Temperature, string? SerialNumber), List<ItemInput>>();
         for (var r = 1; r < rows.Count; r++)
         {
             var row = rows[r];
@@ -120,11 +124,12 @@ public class FileImportService(WriteCoordinator writes, TimeProvider time)
             var part = AssetService.Name(row[partColumn]);
             var nest = nestColumn >= 0 ? AssetService.Name(row[nestColumn]) : selectedNest!;
             if (selectedNest is not null && nest != selectedNest) throw new BusinessException($"第{r + 1}行载台与所选载台不同。");
+            var serialNumber = serialColumn >= 0 && !string.IsNullOrWhiteSpace(row[serialColumn]) ? AssetService.Name(row[serialColumn]) : null;
             var temperature = selectedTemperature ?? 25m;
             if (temperatureColumn >= 0 && !decimal.TryParse(row[temperatureColumn], NumberStyles.Float, CultureInfo.InvariantCulture, out temperature)) throw new BusinessException($"第{r + 1}行温度不是合法摄氏数值。");
             temperature = TemperatureRules.Validate(temperature);
             if (selectedTemperature.HasValue && temperature != selectedTemperature.Value) throw new BusinessException($"第{r + 1}行温度与所选温度不同。");
-            if (!parts.TryGetValue((part, nest, temperature), out var values)) { values = []; parts.Add((part, nest, temperature), values); }
+            if (!parts.TryGetValue((part, nest, temperature, serialNumber), out var values)) { values = []; parts.Add((part, nest, temperature, serialNumber), values); }
             else if (!longFormat) throw new BusinessException($"第{r + 1}行同温度重复标准件。");
             foreach (var column in longFormat ? new[] { valueColumn } : dataColumns)
             {
@@ -141,6 +146,6 @@ public class FileImportService(WriteCoordinator writes, TimeProvider time)
         }
         if (parts.Count == 0) throw new BusinessException("没有有效数据行。");
         // 文件解析结束后统一返回 TestInput，后续流程不再关心来源是 CSV 还是 XLSX。
-        return new TestInput(machine, requestId, parts.Select(p => new PartInput(p.Key.Name, p.Value, p.Key.Temperature, p.Key.TestNest)).ToList());
+        return new TestInput(machine, requestId, parts.Select(p => new PartInput(p.Key.Name, p.Value, p.Key.Temperature, p.Key.TestNest, p.Key.SerialNumber)).ToList());
     }
 }

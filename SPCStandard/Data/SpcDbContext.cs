@@ -15,6 +15,7 @@ public class SpcDbContext(DbContextOptions<SpcDbContext> options) : IdentityDbCo
     public DbSet<SpcTestItem> TestItems => Set<SpcTestItem>();
     public DbSet<StandardPartRuleItem> RuleItems => Set<StandardPartRuleItem>();
     public DbSet<SpcSettings> Settings => Set<SpcSettings>();
+    public DbSet<ProductDayChartBaseline> ProductDayChartBaselines => Set<ProductDayChartBaseline>();
     public DbSet<SpcTest> Tests => Set<SpcTest>();
     public DbSet<MachineSpcStatus> MachineStatuses => Set<MachineSpcStatus>();
     public DbSet<MachineTemperatureStatus> TemperatureStatuses => Set<MachineTemperatureStatus>();
@@ -59,10 +60,24 @@ public class SpcDbContext(DbContextOptions<SpcDbContext> options) : IdentityDbCo
         b.Entity<StandardPartRuleItem>().HasIndex(x => new { x.StandardPartId, x.Temperature, x.TestItemId }).IsUnique();
         b.Entity<SpcSettings>().ToTable(t => t.HasCheckConstraint("CK_Settings", "Id = 1 AND ValidityMinutes > 0 AND ValidityMinutes <= 525600"));
         b.Entity<SpcSettings>().Property(x => x.PassWindowMinutes).HasDefaultValue(10);
+        b.Entity<ProductDayChartBaseline>().ToTable(t => t.HasCheckConstraint(
+            "CK_ProductDayChartBaseline_Sigma", "Sigma > 0"));
+        b.Entity<ProductDayChartBaseline>().ToTable(t => t.HasCheckConstraint(
+            "CK_ProductDayChartBaseline_MinimumSamples", "MinimumSamples > 0"));
+        b.Entity<ProductDayChartBaseline>().ToTable(t => t.HasCheckConstraint(
+            "CK_ProductDayChartBaseline_EffectiveRange",
+            "EffectiveToUtc IS NULL OR EffectiveToUtc > EffectiveFromUtc"));
+        b.Entity<ProductDayChartBaseline>().HasIndex(x => new
+        {
+            x.ProductName, x.TesterName, x.SiteName, x.TestNest, x.Temperature,
+            x.Parameter, x.Unit, x.EffectiveFromUtc, x.EffectiveToUtc
+        });
         b.Entity<SpcTest>().HasIndex(x => new { x.Actor, x.RequestId }).IsUnique();
         b.Entity<SpcTest>().HasIndex(x => x.TestNo).IsUnique();
         b.Entity<SpcTest>().HasIndex(x => new { x.MachineId, x.ReceivedAt });
+        b.Entity<SpcTest>().HasIndex(x => new { x.MachineId, x.TestedAt, x.ReceivedAt });
         b.Entity<SpcStandardPartTest>().HasIndex(x => new { x.SpcTestId, x.StandardPartId, x.TestNestId, x.Temperature }).IsUnique();
+        b.Entity<SpcStandardPartTest>().HasIndex(x => new { x.SerialNumberSnapshot, x.Temperature, x.TestNestId });
         b.Entity<SpcTestResult>().HasOne(x => x.PartTest).WithMany(x => x.Results).HasForeignKey(x => x.PartTestId);
         b.Entity<MachineSpcStatus>().HasKey(x => x.MachineId);
         b.Entity<MachineSpcStatus>().HasOne(x => x.Machine).WithOne().HasForeignKey<MachineSpcStatus>(x => x.MachineId);
