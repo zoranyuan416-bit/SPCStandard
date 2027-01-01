@@ -63,7 +63,8 @@ public record ProductDayChartPoint(
     SpcStatus Result,
     string PartName,
     ProductSerialNumberStatus SerialNumberStatus,
-    string? ProductSerialNumber);
+    string? ProductSerialNumber,
+    string? Message = null);
 
 public record ProductDayChartBaselineRequest(
     string MachineName,

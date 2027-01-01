@@ -39,9 +39,23 @@ public sealed class ProductDayChartQuery(SpcDbContext db, IProductDayChartRuleSe
         string PartName,
         ProductSerialNumberStatus SerialNumberStatus,
         string? ProductSerialNumber,
+        string? Message,
         int DayOrdinal = 0);
 
-    public async Task<ProductDayChartResponse> QueryAsync(ProductDayChartQueryRequest request, CancellationToken ct = default)
+    public Task<ProductDayChartResponse> QueryAsync(ProductDayChartQueryRequest request, CancellationToken ct = default)
+        => QueryCoreAsync(request, export: false, ct);
+
+    /// <summary>
+    /// Loads the complete filtered ProductDay sequence for an export.  The
+    /// chart API deliberately keeps its 2,000-point page limit; an export must
+    /// not use that presentation limit or evaluate rules one page at a time.
+    /// </summary>
+    public Task<ProductDayChartResponse> QueryForExportAsync(ProductDayChartQueryRequest request,
+        CancellationToken ct = default)
+        => QueryCoreAsync(request, export: true, ct);
+
+    private async Task<ProductDayChartResponse> QueryCoreAsync(ProductDayChartQueryRequest request,
+        bool export, CancellationToken ct)
     {
         var isMonth = request.Year.HasValue || request.Month.HasValue;
         if (isMonth && (request.Date != default || request.Year is null or < 1 or > 9999
@@ -50,9 +64,11 @@ public sealed class ProductDayChartQuery(SpcDbContext db, IProductDayChartRuleSe
         if (!isMonth && request.Date == default)
             throw new BusinessException("必须提供date站点日期（yyyy-MM-dd）。", 400);
         var date = isMonth ? new DateOnly(request.Year!.Value, request.Month!.Value, 1) : request.Date;
-        var page = Math.Max(1, request.Page);
-        var pageSize = Math.Clamp(request.PageSize, 1, ProductDayChartContracts.MaxPageSize);
-        var maxPoints = Math.Clamp(request.MaxPoints, 1, ProductDayChartContracts.MaxPoints);
+        var page = export ? 1 : Math.Max(1, request.Page);
+        var pageSize = export ? ProductDayChartContracts.MaxPoints
+            : Math.Clamp(request.PageSize, 1, ProductDayChartContracts.MaxPageSize);
+        var maxPoints = export ? ProductDayChartContracts.MaxPoints
+            : Math.Clamp(request.MaxPoints, 1, ProductDayChartContracts.MaxPoints);
 
         var requestedMachine = string.IsNullOrWhiteSpace(request.MachineName) ? null : AssetService.Name(request.MachineName);
         var machine = requestedMachine is null
@@ -87,7 +103,7 @@ public sealed class ProductDayChartQuery(SpcDbContext db, IProductDayChartRuleSe
         var inRange = query.Where(x => (x.PartTest.SpcTest.TestedAt ?? x.PartTest.SpcTest.ReceivedAt) >= from
             && (x.PartTest.SpcTest.TestedAt ?? x.PartTest.SpcTest.ReceivedAt) < to);
 
-        var take = Math.Min(pageSize, maxPoints);
+        var take = export ? ProductDayChartContracts.MaxPoints : Math.Min(pageSize, maxPoints);
         int skip;
         try
         {
@@ -100,8 +116,9 @@ public sealed class ProductDayChartQuery(SpcDbContext db, IProductDayChartRuleSe
         var allRows = isMonth ? await LoadMonthlyRepresentativesAsync(inRange, zone, ct)
             : await Project(inRange).ToListAsync(ct);
         var totalPoints = allRows.Count;
-        var visibleCount = Math.Max(0, Math.Min(take, maxPoints - skip));
-        var rows = allRows.Skip(skip).Take(visibleCount).ToList();
+        var rows = export
+            ? allRows.Take(ProductDayChartContracts.MaxPoints).ToList()
+            : allRows.Skip(skip).Take(Math.Max(0, Math.Min(take, maxPoints - skip))).ToList();
 
         var fullGroups = allRows.ToLookup(GroupKey);
         var currentRules = new Dictionary<RuleKey, StandardPartRuleItem?>();
@@ -131,7 +148,7 @@ public sealed class ProductDayChartQuery(SpcDbContext db, IProductDayChartRuleSe
                 summary.ValidPointCount));
         }
 
-        var hasNext = skip + rows.Count < Math.Min(totalPoints, maxPoints);
+        var hasNext = !export && skip + rows.Count < Math.Min(totalPoints, maxPoints);
         var truncated = totalPoints > maxPoints;
         return new ProductDayChartResponse(date, zone.Id, from, to, productSn,
             new ProductDayChartPaging(page, take, totalPoints, rows.Count, hasNext, truncated, hasNext ? page + 1 : null), groups,
@@ -193,7 +210,7 @@ public sealed class ProductDayChartQuery(SpcDbContext db, IProductDayChartRuleSe
             x.PartTest.SpcTest.MachineName, x.PartTest.SpcTest.Machine.Site.Name, x.PartTest.TestNestName ?? "",
             x.PartTest.Temperature, x.ItemName, x.Unit, x.Actual, x.Target, x.Lower, x.Upper, x.Result,
             x.PartTest.StandardPartId, x.ItemCode, x.PartTest.PartName, x.PartTest.SerialNumberStatus,
-            x.PartTest.SerialNumberSnapshot));
+            x.PartTest.SerialNumberSnapshot, x.Message));
     }
 
     private async Task<ProductDayChartControlLine> ResolveControlLineAsync(
@@ -243,7 +260,8 @@ public sealed class ProductDayChartQuery(SpcDbContext db, IProductDayChartRuleSe
     private static ProductDayChartPoint ToPoint(PointRow row)
         => new(row.ResultId, row.TestId, row.TestNo, Utc(row.CurveTime), Utc(row.ReceivedAt), row.TestedAt is null ? null : Utc(row.TestedAt.Value),
             row.TimeSource, row.MachineName, row.SiteName, row.TestNest, row.Temperature, row.Parameter, row.Unit, row.Value,
-            row.Target, row.Lower, row.Upper, row.Result, row.PartName, row.SerialNumberStatus, row.ProductSerialNumber);
+            row.Target, row.Lower, row.Upper, row.Result, row.PartName, row.SerialNumberStatus, row.ProductSerialNumber,
+            row.Message);
 
     private static DateTime Utc(DateTime value) => DateTime.SpecifyKind(value, DateTimeKind.Utc);
 
