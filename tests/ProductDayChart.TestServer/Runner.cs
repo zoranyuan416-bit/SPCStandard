@@ -80,6 +80,7 @@ internal static class Runner
         while (await Console.In.ReadLineAsync() is { } url)
         {
             if (!(url == "/ProductDayChart?culture=en-US" || url.StartsWith("/api/spc/product-day?", StringComparison.Ordinal) ||
+                url.StartsWith("/api/spc/product-day/report?", StringComparison.Ordinal) ||
                 url.StartsWith("/Test?", StringComparison.Ordinal)))
                 throw new InvalidOperationException($"Unexpected test GET: {url}");
             using var request = new HttpRequestMessage(HttpMethod.Get, url);

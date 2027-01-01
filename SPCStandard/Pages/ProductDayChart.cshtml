@@ -7,7 +7,7 @@
 }
 <link rel="stylesheet" href="~/css/product-day-chart.css" asp-append-version="true" />
 <div id="pd-board">
-    <form id="pd-query" class="pd-card" method="get" autocomplete="off" data-api="@Url.Content("~/" + ProductDayChartContracts.Route)"
+    <form id="pd-query" class="pd-card" method="get" autocomplete="off" data-report-api="@Url.Content("~/" + ProductDayReportContracts.Route)"
           data-test="@Url.Page("/Test")" data-page-size="@ProductDayChartContracts.MaxPageSize" data-max-points="@ProductDayChartContracts.MaxPoints">
         <div class="pd-fields">
             <label>@UiText.Text("Tester（机台）", "Tester (machine)")
@@ -31,6 +31,10 @@
             <div class="pd-actions">
                 <button class="btn btn-primary" type="submit" disabled>@UiText.Text("查询曲线", "Show charts")</button>
                 <button class="btn btn-outline-secondary" type="reset">@UiText.Text("重置", "Reset")</button>
+                <button id="pd-print-report" class="btn btn-outline-primary" type="button" disabled
+                        title="@UiText.Text("打印当前已加载的整页报告，不会重新查询", "Print the loaded full-page report without querying again")">
+                    @UiText.Text("打印整页报告", "Print full report")
+                </button>
             </div>
         </div>
         <p id="pd-product-help">@UiText.Text("所有机台共用所选时区的自然月。产品下拉来自授权范围内的历史标准件快照；也可手工输入历史快照名。下拉和输入各自保留，最后修改的非空值作为产品筛选；清空后可使用另一控件。产品、参数、温度和载台用于查看返回分组；历史 SN 仍在点详情中只读展示。", "The selected time zone defines one natural month for all testers. The product list comes from historical part snapshots in the authorized read scope; you may also enter a historical snapshot name manually. The dropdown and input retain their own values; the last changed non-empty value is used for the product filter. Clear it to use the other control. Product, parameter, temperature and nest filter returned groups; legacy SN snapshots remain visible in read-only point details.")</p>
@@ -77,16 +81,46 @@
     <div id="pd-message" role="status" aria-live="polite" aria-atomic="true">@UiText.Text("选择筛选条件后，点击“查询曲线”查看所选月份的测试记录。", "Choose filters and select Show charts to view the selected month’s measurements.")</div>
     <a id="pd-login" asp-page="/Account/Login" asp-route-returnUrl="/ProductDayChart" hidden>@UiText.Text("重新登录", "Sign in again")</a>
     <div id="pd-warning" role="alert" hidden></div>
+    <section id="pd-report-summary" class="pd-report-summary" hidden aria-labelledby="pd-report-summary-title">
+        <h2 id="pd-report-summary-title">@UiText.Text("整页报告摘要", "Full report summary")</h2>
+        <p class="pd-report-adapter-note" data-report-adapter="unconfigured"></p>
+        <dl class="pd-report-context">
+            <div><dt>@UiText.Text("查询月份", "Query month")</dt><dd data-report-field="period"></dd></div>
+            <div><dt>@UiText.Text("查询时区", "Query time zone")</dt><dd data-report-field="zone"></dd></div>
+            <div><dt>@UiText.Text("Tester", "Tester")</dt><dd data-report-field="tester"></dd></div>
+            <div><dt>@UiText.Text("产品", "Product")</dt><dd data-report-field="product"></dd></div>
+            <div><dt>@UiText.Text("参数", "Parameter")</dt><dd data-report-field="parameter"></dd></div>
+            <div><dt>@UiText.Text("温度", "Temperature")</dt><dd data-report-field="temperature"></dd></div>
+            <div><dt>@UiText.Text("载台", "Test nest")</dt><dd data-report-field="nest"></dd></div>
+            <div><dt>@UiText.Text("序列数", "Series")</dt><dd data-report-field="series"></dd></div>
+            <div><dt>@UiText.Text("总点数", "Total points")</dt><dd data-report-field="total"></dd></div>
+            <div><dt>@UiText.Text("已加载点数", "Loaded points")</dt><dd data-report-field="loaded"></dd></div>
+            <div><dt>@UiText.Text("截断", "Truncated")</dt><dd data-report-field="truncated"></dd></div>
+        </dl>
+        <p class="pd-report-truncation" hidden></p>
+        <div class="pd-print-only pd-report-rule-explanation">
+            <h3>@UiText.Text("通用规则说明", "Common rule explanation")</h3>
+            <p>@UiText.Text("Rule 1、Rule 3 和 Rule 8 的状态、命中、PTS 与有效点数均来自服务端返回结果；本页面不从点值重算。控制线 LCL、CL、UCL、Sigma、Upper 1σ、Lower 1σ 与测量点的规格 Lower、Target、Upper 分开显示。缺值保持为空并断线，空月保留真实日期轴。", "Rule 1, Rule 3, Rule 8, hits, PTS and valid counts are displayed from the server response; this page does not recalculate them. Control lines LCL, CL, UCL, Sigma, Upper 1σ and Lower 1σ are separate from measurement specifications Lower, Target and Upper. Missing values stay empty and break the line; an empty month keeps its real date axis.")</p>
+        </div>
+    </section>
     <div id="pd-results" aria-busy="false"></div>
 
     <template id="pd-panel">
         <article class="pd-card pd-panel">
             <header>
                 <h2></h2>
-                <button type="button" class="pd-review btn btn-sm btn-outline-primary">@UiText.Text("异常复核", "Review points")</button>
+                <div class="pd-card-actions">
+                    <a class="pd-card-detail-link" hidden target="_blank" rel="noopener">@UiText.Text("打开只读详情", "Open read-only details")</a>
+                    <button type="button" class="pd-review btn btn-sm btn-outline-primary">@UiText.Text("异常复核", "Review points")</button>
+                </div>
             </header>
+            <table class="pd-spec-limits">
+                <caption>@UiText.Text("测量规格限（来自点快照）", "Measurement specifications (point snapshots)")</caption>
+                <thead><tr><th scope="col">#</th><th scope="col">Lower</th><th scope="col">Target</th><th scope="col">Upper</th></tr></thead>
+                <tbody></tbody>
+            </table>
             <table class="pd-limits">
-                <caption class="visually-hidden">@UiText.Text("参数和控制限", "Parameter and control limits")</caption>
+                <caption>@UiText.Text("控制线（服务端结果）", "Control lines (server result)")</caption>
                 <thead><tr><th scope="col">Parameter</th><th scope="col">UCL X</th><th scope="col">CL X</th><th scope="col">LCL X</th><th scope="col">σ X</th><th scope="col">Upper 1σ X</th><th scope="col">Lower 1σ X</th></tr></thead>
                 <tbody><tr><th scope="row"></th><td></td><td></td><td></td><td></td><td></td><td></td></tr></tbody>
             </table>

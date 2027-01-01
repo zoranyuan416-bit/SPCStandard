@@ -81,6 +81,7 @@ public class ApiTests : IAsyncLifetime
         Assert.Equal(HttpStatusCode.Unauthorized, (await client.GetAsync("/api/machines/1/spc-status")).StatusCode);
         Assert.Equal(HttpStatusCode.Unauthorized, (await client.GetAsync("/api/spc/tests/1/raw")).StatusCode);
         Assert.Equal(HttpStatusCode.Unauthorized, (await client.GetAsync("/api/spc/product-day?date=2025-12-01&timeZoneId=UTC")).StatusCode);
+        Assert.Equal(HttpStatusCode.Unauthorized, (await client.GetAsync("/api/spc/product-day/report?date=2025-12-01&timeZoneId=UTC")).StatusCode);
     }
 
     [Fact]
@@ -140,6 +141,29 @@ public class ApiTests : IAsyncLifetime
         Assert.Equal(1, pts.GetProperty("sequence").GetInt32());
         Assert.Equal(point.GetProperty("resultId").GetInt64(), pts.GetProperty("resultId").GetInt64());
         Assert.Equal("2025-12-01", pts.GetProperty("localDate").GetString());
+
+        var report = await client.GetFromJsonAsync<System.Text.Json.JsonElement>(
+            "/api/spc/product-day/report?date=2025-12-01&productSn=SN-001&productName=Part&tester=Machine&timeZoneId=China%20Standard%20Time");
+        Assert.Equal("product-day-report.v1", report.GetProperty("schemaVersion").GetString());
+        var reportQuery = report.GetProperty("query");
+        Assert.Equal("China Standard Time", reportQuery.GetProperty("requestTimeZone").GetString());
+        Assert.Equal("2025-11-30T16:00:00Z", reportQuery.GetProperty("fromUtc").GetString());
+        Assert.Equal("2025-12-01", reportQuery.GetProperty("filters").GetProperty("date").GetString());
+        var reportSummary = report.GetProperty("summary");
+        Assert.Equal(1, reportSummary.GetProperty("totalPoints").GetInt32());
+        Assert.Equal(1, reportSummary.GetProperty("visiblePoints").GetInt32());
+        var reportCard = Assert.Single(report.GetProperty("cards").EnumerateArray());
+        Assert.Equal("Part", reportCard.GetProperty("key").GetProperty("product").GetString());
+        Assert.Equal("Current", reportCard.GetProperty("key").GetProperty("parameter").GetString());
+        Assert.Equal(1.0m, reportCard.GetProperty("specification").GetProperty("lower").GetDecimal());
+        Assert.Equal(1.0m, reportCard.GetProperty("controlLine").GetProperty("lcl").GetDecimal());
+        Assert.Equal("NotEnoughData", reportCard.GetProperty("rules").GetProperty("overallStatus").GetString());
+
+        using var apiKeyClient = factory.CreateClient(new WebApplicationFactoryClientOptions
+        { BaseAddress = new Uri("https://localhost"), AllowAutoRedirect = false });
+        apiKeyClient.DefaultRequestHeaders.Add(ApiKeyAuthentication.HeaderName, "SPCStandard-Test-Key-ChangeMe");
+        Assert.Equal(HttpStatusCode.Unauthorized,
+            (await apiKeyClient.GetAsync("/api/spc/product-day/report?date=2025-12-01&timeZoneId=UTC")).StatusCode);
     }
 
     [Fact]

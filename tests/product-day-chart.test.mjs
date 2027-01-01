@@ -12,8 +12,8 @@ const jsPath = process.env.PD_CHART_JS || path.join(root, 'SPCStandard/wwwroot/j
 const cssPath = path.join(root, 'SPCStandard/wwwroot/css/product-day-chart.css');
 
 const html = `<!doctype html>
-<html lang="en-US"><head></head><body>
-<form id="pd-query" data-api="/api/spc/product-day" data-test="/Test" data-page-size="2000" data-max-points="20000">
+<html lang="en-US"><head></head><body><div id="pd-board">
+ <form id="pd-query" data-report-api="/api/spc/product-day/report" data-test="/Test" data-page-size="2000" data-max-points="20000">
   <select name="tester"><option value="" data-zone="UTC">All</option><option value="Tester A" data-zone="UTC">Tester A</option></select>
   <input name="month" type="month" value="2026-12" required>
   <select name="timeZoneId" required><option value="UTC" data-iana="UTC" data-today="2026-12-30" selected>UTC</option></select>
@@ -25,13 +25,23 @@ const html = `<!doctype html>
   <input id="pd-product-input" name="productName" value="">
   <select name="temperature" disabled><option value="">All</option></select>
   <select name="testNest" disabled><option value="">All</option></select>
-  <button type="submit" disabled>Show charts</button><button type="reset">Reset</button>
+  <button type="submit" disabled>Show charts</button><button type="reset">Reset</button><button id="pd-print-report" type="button" disabled>Print full report</button>
   <details class="pd-guide"><summary>Rules and time axis</summary></details>
 </form>
 <div id="pd-message">Choose filters</div><a id="pd-login" hidden></a><div id="pd-warning" hidden></div>
+<section id="pd-report-summary" hidden><h2 id="pd-report-summary-title">Full report summary</h2><p class="pd-report-adapter-note"></p><dl class="pd-report-context">
+  <div><dt>Month</dt><dd data-report-field="period"></dd></div><div><dt>Zone</dt><dd data-report-field="zone"></dd></div>
+  <div><dt>Tester</dt><dd data-report-field="tester"></dd></div><div><dt>Product</dt><dd data-report-field="product"></dd></div>
+  <div><dt>Parameter</dt><dd data-report-field="parameter"></dd></div><div><dt>Temperature</dt><dd data-report-field="temperature"></dd></div>
+  <div><dt>Nest</dt><dd data-report-field="nest"></dd></div><div><dt>Series</dt><dd data-report-field="series"></dd></div>
+  <div><dt>Total</dt><dd data-report-field="total"></dd></div><div><dt>Loaded</dt><dd data-report-field="loaded"></dd></div>
+  <div><dt>Truncated</dt><dd data-report-field="truncated"></dd></div></dl><p class="pd-report-truncation" hidden></p>
+  <div class="pd-print-only pd-report-rule-explanation"><h3>Common rule explanation</h3><p>Server results remain authoritative.</p></div>
+</section>
 <div id="pd-results" aria-busy="false"></div>
  <template id="pd-panel"><article class="pd-card pd-panel">
-   <header><h2></h2><button type="button" class="pd-review">Review points</button></header>
+    <header><h2></h2><div class="pd-card-actions"><a class="pd-card-detail-link" hidden>Open read-only details</a><button type="button" class="pd-review">Review points</button></div></header>
+    <table class="pd-spec-limits"><caption>Measurement specifications</caption><thead><tr><th>#</th><th>Lower</th><th>Target</th><th>Upper</th></tr></thead><tbody></tbody></table>
    <table class="pd-limits"><thead><tr><th>Parameter</th><th>UCL X</th><th>CL X</th><th>LCL X</th><th>σ X</th><th>Upper 1σ X</th><th>Lower 1σ X</th></tr></thead>
      <tbody><tr><th></th><td></td><td></td><td></td><td></td><td></td><td></td></tr></tbody></table>
    <div class="pd-legend"></div><div class="pd-plot"></div>
@@ -53,8 +63,8 @@ const html = `<!doctype html>
      <p class="pd-note" hidden></p>
    </details>
  </article></template>
- <dialog id="pd-details"><button type="button">Close</button><p id="pd-detail-title"></p><p id="pd-detail-info"></p><section class="pd-detail-rule-overview"><h3>Detail rule status</h3><dl class="pd-detail-rules"></dl><p class="pd-detail-overall"></p></section><div class="pd-scroll"><table><tbody></tbody></table></div></dialog>
-</body></html>`;
+  <dialog id="pd-details"><button type="button">Close</button><p id="pd-detail-title"></p><p id="pd-detail-info"></p><section class="pd-detail-rule-overview"><h3>Detail rule status</h3><dl class="pd-detail-rules"></dl><p class="pd-detail-overall"></p></section><div class="pd-scroll"><table><tbody></tbody></table></div></dialog>
+ </div></body></html>`;
 
 const point = (resultId, value, second) => ({
     resultId, testId: resultId, testNo: `T-${resultId}`,
@@ -109,6 +119,86 @@ const productResponse = productName => {
     return body;
 };
 
+// The browser test fixtures begin as chart-shaped data for readability. This
+// converter mirrors the public ProductDayReportSnapshot v1 DTO exactly so the
+// test exercises the same route adapter as the page.
+const toReportSnapshot = body => {
+    const cards = body.groups.map(group => {
+        const first = group.points[0] || {};
+        const line = group.controlLine || { status: 'NotConfigured' };
+        const sourceRules = group.rules || {};
+        const rules = {
+            ...sourceRules,
+            ptsInfo: group.pts ?? sourceRules.ptsInfo ?? null,
+            rule1Hits: sourceRules.rule1Hits || [], rule3Hits: sourceRules.rule3Hits || [], rule8Hits: sourceRules.rule8Hits || [],
+            coverage: {
+                contextPointCount: sourceRules.contextPointCount || 0,
+                calculatedPointCount: (sourceRules.contextPointCount || 0) + group.points.length,
+                validPointCount: group.validPointCount ?? sourceRules.validPointCount ?? 0,
+                visiblePointCount: group.points.length,
+                calculatedFromUtc: body.fromUtc, calculatedToUtcExclusive: body.toUtcExclusive,
+                visibleFromUtc: group.points[0]?.curveTime || null,
+                visibleToUtcExclusive: group.points.at(-1)?.curveTime || null,
+                truncated: !!body.paging.truncated
+            },
+            validPointCount: group.validPointCount ?? sourceRules.validPointCount ?? 0
+        };
+        const key = {
+            product: group.productName ?? body.productName ?? '', testerMachine: group.machineName,
+            site: group.siteName, testNest: group.testNest, temperature: group.temperature,
+            parameter: group.parameter, unit: group.unit
+        };
+        const controlLine = {
+            status: line.status, lcl: line.lcl ?? null, cl: line.cl ?? null, ucl: line.ucl ?? null,
+            sigma: line.sigma ?? null, upper1Sigma: line.upper1Sigma ?? null, lower1Sigma: line.lower1Sigma ?? null,
+            upper2Sigma: line.upper2Sigma ?? null, lower2Sigma: line.lower2Sigma ?? null,
+            source: line.source ?? null, version: line.version ?? null,
+            effectiveFromUtc: line.effectiveFromUtc ?? null, effectiveToUtc: line.effectiveToUtc ?? null,
+            matchKey: line.matchKey ?? null, message: line.message ?? null
+        };
+        return {
+            key,
+            specification: { lower: line.lower ?? first.lower ?? null, target: line.target ?? first.target ?? null,
+                upper: line.upper ?? first.upper ?? null, status: line.status, message: line.message ?? null },
+            controlLine,
+            controlSegments: (group.controlLineSegments || []).map(segment => ({
+                fromUtc: segment.fromUtc ?? null, toUtcExclusive: segment.toUtcExclusive ?? null,
+                controlLine: segment.controlLine
+            })),
+            rules,
+            points: group.points
+        };
+    });
+    const month = body.month ?? null;
+    const year = body.year ?? null;
+    const date = year !== null && month !== null ? null : body.date;
+    const visiblePoints = cards.reduce((sum, card) => sum + card.points.length, 0);
+    return {
+        schemaVersion: 'product-day-report.v1',
+        query: {
+            date, year, month, requestTimeZone: body.timeZoneId, displayTimeZone: body.timeZoneId,
+            siteTimeZone: body.timeZoneId, fromUtc: body.fromUtc, toUtcExclusive: body.toUtcExclusive,
+            generatedAtUtc: '2027-01-01T00:00:00Z',
+            filters: {
+                date, year, month, productSerialNumber: body.productSerialNumber ?? null,
+                productName: body.productName ?? null, machineName: null, timeZoneId: body.timeZoneId,
+                page: 1, pageSize: body.paging.pageSize, maxPoints: 20000
+            }
+        },
+        summary: {
+            totalPoints: body.paging.totalPoints, exportedPoints: body.paging.returnedPoints,
+            visiblePoints, truncated: !!body.paging.truncated, cardCount: cards.length, groupCount: cards.length,
+            parameterCount: new Set(cards.map(card => card.key.parameter)).size,
+            products: [...new Set(cards.map(card => card.key.product))], testers: [...new Set(cards.map(card => card.key.testerMachine))],
+            sites: [...new Set(cards.map(card => card.key.site))], testNests: [...new Set(cards.map(card => card.key.testNest))],
+            parameters: [...new Set(cards.map(card => card.key.parameter))], units: [...new Set(cards.map(card => card.key.unit))],
+            status: body.paging.totalPoints === 0 ? 'NoData' : body.paging.truncated ? 'Truncated' : 'Ready',
+            noDataReason: body.paging.totalPoints === 0 ? 'NoMatchingPoints' : null
+        },
+        cards
+    };
+};
+
 const waitForLoad = async () => {
     for (let i = 0; i < 5; i++) await new Promise(resolve => setImmediate(resolve));
 };
@@ -139,7 +229,8 @@ async function render(body, { expectedRequests = 1, setupBefore = null, setupAft
     window.fetch = async (url, options) => {
         requests.push({ url: String(url), options });
         const search = new URL(String(url), window.location.href).searchParams;
-        const payload = typeof body === 'function' ? body(search) : body;
+        const chartPayload = typeof body === 'function' ? body(search) : body;
+        const payload = String(url).includes('/report') ? toReportSnapshot(chartPayload) : chartPayload;
         return { ok: responseStatus >= 200 && responseStatus < 300, status: responseStatus, redirected: false, json: async () => structuredClone(payload) };
     };
     window.eval(fs.readFileSync(jsPath, 'utf8'));
@@ -172,6 +263,27 @@ assert.deepEqual([...configuredPanel.querySelectorAll('.pd-limits tbody tr > *')
     ['PCE %', '8', '5', '2', '1.000', '6.125', '4.000']);
 assert.equal(configuredPanel.querySelectorAll('.pd-limits thead th').length, 7);
 assert.doesNotMatch(configuredPanel.outerHTML, /2σ|[Ll]ower2Sigma|[Uu]pper2Sigma|10000/);
+assert.match(configuredPanel.querySelector('h2').textContent, /PCE %$/);
+assert.equal(configuredPanel.getAttribute('aria-label'), configuredPanel.querySelector('h2').textContent);
+assert.deepEqual([...configuredPanel.querySelectorAll('.pd-spec-limits tbody tr')].map(row =>
+    [...row.cells].map(cell => cell.textContent)), [['1', '2', '5', '8'], ['2', '2', '5', '8']],
+    'specification snapshots remain separate from control-line values');
+assert.equal(configuredPanel.querySelector('.pd-card-detail-link').getAttribute('href'), '/Test?id=101&resultId=101#result-101');
+assert.equal(configured.document.querySelector('#pd-report-summary').hidden, false);
+assert.match(configured.document.querySelector('.pd-report-adapter-note').textContent, /product-day-report\.v1/);
+assert.deepEqual([...configured.document.querySelectorAll('[data-report-field]')].map(node => node.textContent),
+    ['2026-12', 'UTC', 'All', 'All', 'All', 'All', 'All', '1', '2', '2', 'No'],
+    'report summary uses the loaded query and response counts');
+let printCalls = 0;
+configured.dom.window.print = () => { printCalls++; };
+const requestsBeforePrint = configured.requests.length;
+assert.equal(configured.document.querySelector('#pd-print-report').disabled, false, 'print entry is enabled after a response loads');
+configured.document.querySelector('#pd-print-report').click();
+assert.equal(printCalls, 1, 'print entry invokes the browser print operation');
+assert.equal(configured.requests.length, requestsBeforePrint, 'printing does not issue another request');
+assert.equal(configuredPanel.querySelector('.pd-card-details').open, true, 'print mode expands card details');
+configured.dom.window.dispatchEvent(new configured.dom.window.Event('afterprint'));
+assert.equal(configuredPanel.querySelector('.pd-card-details').open, false, 'afterprint restores collapsed details');
 assert.deepEqual([...configuredPanel.querySelectorAll('.pd-legend span')].map(entry => entry.textContent), labels);
 const configuredSvg = configuredPanel.querySelector('.pd-plot svg');
 assert.equal(configuredSvg.querySelectorAll('.pd-line').length, 6, 'Value plus five configured lines should render');
@@ -208,6 +320,10 @@ for (const [plotWidth, tickCount] of [[390, 5], [300, 5], [240, 3]]) {
     const { document, dom } = await render(threeSeries, { plotWidth });
     assert.equal(document.querySelectorAll('.pd-row').length, 1);
     assert.equal(document.querySelectorAll('.pd-row > .pd-panel').length, 3);
+    const cardTitles = [...document.querySelectorAll('.pd-panel h2')].map(node => node.textContent);
+    assert.equal(new Set(cardTitles).size, 3, 'each product/tester/site/nest/temperature/parameter/unit card has a unique title');
+    assert.equal(new Set([...document.querySelectorAll('.pd-panel[aria-label]')].map(node => node.getAttribute('aria-label'))).size, 3,
+        'each card has a unique accessible title');
     assert.equal(document.querySelectorAll('select[name=testNest] option').length, 4, 'Tester and nest identities remain separate');
     assert.equal(document.querySelectorAll('.pd-guide').length, 1);
     assert.equal(document.querySelectorAll('.pd-card-details:not([open])').length, 3);
@@ -220,6 +336,21 @@ for (const [plotWidth, tickCount] of [[390, 5], [300, 5], [240, 3]]) {
     assert.equal(columns(atWidth('(min-width: 75rem)')), 'repeat(3, minmax(0, 1fr))');
     dom.window.close();
 }
+
+const multipleParameters = response();
+const secondParameter = structuredClone(multipleParameters.groups[0]);
+secondParameter.parameter = 'Ith';
+secondParameter.unit = 'mA';
+secondParameter.points.forEach((measurement, index) => Object.assign(measurement, {
+    resultId: 1201 + index, parameter: 'Ith', unit: 'mA'
+}));
+multipleParameters.groups.push(secondParameter);
+multipleParameters.paging.totalPoints = multipleParameters.paging.returnedPoints = 4;
+const multipleParameterRendered = await render(multipleParameters);
+assert.equal(multipleParameterRendered.document.querySelectorAll('.pd-panel').length, 2,
+    'one report snapshot renders one card for each parameter');
+assert.deepEqual([...multipleParameterRendered.document.querySelectorAll('.pd-panel h2')].map(node => node.textContent).sort(),
+    ['Ith mA', 'PCE %'].map(value => `25 °C · Nest A · Tester A · Site A · ${value}`).sort());
 
 // Build a fully synthetic response so this regression has no dependency on
 // captured data or a checked-in sample.
@@ -467,6 +598,9 @@ assert.equal([...noDataRendered.document.querySelectorAll('.pd-empty-month svg t
 assert.equal(noDataRendered.document.querySelectorAll('.pd-empty-month .pd-dot').length, 0);
 assert.equal(noDataRendered.document.querySelectorAll('.pd-empty-month .pd-rules, .pd-empty-month .pd-pts-info, .pd-empty-month .pd-limits').length, 0);
 assert.match(noDataRendered.document.querySelector('#pd-message').textContent, /No matching records/);
+assert.equal(noDataRendered.document.querySelector('#pd-report-summary').hidden, false, 'empty response still has a printable query summary');
+assert.equal(noDataRendered.document.querySelector('#pd-print-report').disabled, false, 'empty month remains printable');
+assert.equal(noDataRendered.document.querySelectorAll('.pd-empty-month .pd-dot').length, 0, 'empty month has no fabricated points');
 
 const emptyMonth = (year, month) => {
     const body = response();
@@ -551,11 +685,10 @@ const switchedRequest = new URL(switched.requests[0].url, 'https://isolated.inva
 assert.equal(switchedRequest.searchParams.get('productName'), 'P', 'selecting the dropdown after manual input changes the active source');
 assert.equal(switched.document.querySelector('#pd-product-input').value, 'Q', 'changing source retains the manual value');
 
-const capPage = page => {
+const capPage = () => {
     const body = productResponse('P');
-    const first = page === 1 ? 301 : 303;
-    body.paging = { page, pageSize: 2, totalPoints: 4, returnedPoints: 2, hasNextPage: true, truncated: true, nextPage: page + 1 };
-    body.groups[0].points = [Object.assign(point(first, 1, 1), { partName: 'P' }), Object.assign(point(first + 1, 2, 2), { partName: 'P' })];
+    body.paging = { page: 1, pageSize: 20000, totalPoints: 20001, returnedPoints: 2, hasNextPage: false, truncated: true, nextPage: null };
+    body.groups[0].points = [Object.assign(point(301, 1, 1), { partName: 'P' }), Object.assign(point(302, 2, 2), { partName: 'P' })];
     return body;
 };
 const capped = await render(search => capPage(Number(search.get('page'))), {
@@ -563,12 +696,10 @@ const capped = await render(search => capPage(Number(search.get('page'))), {
     setupBefore: window => {
         window.document.querySelector('#pd-product').value = 'P';
     },
-    expectedRequests: 2
+    expectedRequests: 1
 });
-assert.deepEqual(capped.requests.map(request => new URL(request.url, 'https://isolated.invalid').searchParams.get('page')), ['1', '2'],
-    'page stops after maxPoints even when the second response advertises another page');
 assert.equal(capped.document.querySelector('#pd-warning').hidden, false, 'page reports the capped result as truncated');
-assert.match(capped.document.querySelector('#pd-message').textContent, /3 \/ 4 points/);
+assert.match(capped.document.querySelector('#pd-message').textContent, /2 \/ 20001 points/);
 
 console.log(`PASS ProductDayChart DOM/SVG regression: configured=${configuredPanel.querySelectorAll('.pd-dot').length} points, ` +
     `configured-lines=${configuredSvg.querySelectorAll('.pd-line').length}, no-sigma-lines=${noSigmaPanel.querySelectorAll('.pd-plot .pd-line').length}, ` +
