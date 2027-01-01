@@ -56,4 +56,44 @@ public sealed class ReportExportController(ReportExportService exporter) : Contr
         Response.Headers.ContentDisposition = $"attachment; filename=\"{result.FileName}\"";
         return File(result.Content, "text/csv; charset=utf-8");
     }
+
+    [HttpGet("product-day.xlsx")]
+    [Produces("application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")]
+    public async Task<IActionResult> ProductDayXlsx(
+        [FromQuery] DateOnly? date,
+        [FromQuery] string? productSn = null,
+        [FromQuery] string? sn = null,
+        [FromQuery] string? product = null,
+        [FromQuery] string? productName = null,
+        [FromQuery] string? part = null,
+        [FromQuery] string? partName = null,
+        [FromQuery] string? tester = null,
+        [FromQuery] string? machine = null,
+        [FromQuery] string? timeZone = null,
+        [FromQuery] string? timeZoneId = null,
+        [FromQuery] string? siteTimeZone = null,
+        [FromQuery] int? year = null,
+        [FromQuery] int? month = null,
+        CancellationToken ct = default)
+    {
+        if (date.HasValue && (year.HasValue || month.HasValue))
+            throw new BusinessException("date 和 year/month 不能同时提供。", 400);
+
+        var requestedSn = string.IsNullOrWhiteSpace(productSn) ? sn : productSn;
+        var requestedProduct = string.IsNullOrWhiteSpace(productName)
+            ? string.IsNullOrWhiteSpace(product) ? string.IsNullOrWhiteSpace(partName) ? part : partName : product
+            : productName;
+        var requestedMachine = string.IsNullOrWhiteSpace(tester) ? machine : tester;
+        var requestedZone = string.IsNullOrWhiteSpace(timeZone)
+            ? string.IsNullOrWhiteSpace(timeZoneId) ? siteTimeZone : timeZoneId
+            : timeZone;
+        var query = new ProductDayChartQueryRequest(requestedSn, requestedMachine, date.GetValueOrDefault(),
+            requestedZone?.Trim() ?? "", ProductName: requestedProduct, Year: year, Month: month);
+        var actor = User.FindFirstValue(ClaimTypes.NameIdentifier)
+            ?? User.Identity?.Name
+            ?? "authenticated-user";
+        var result = await exporter.ExportProductDayXlsxAsync(new ReportExportRequest(query, actor), ct);
+        Response.Headers.ContentDisposition = $"attachment; filename=\"{result.FileName}\"";
+        return File(result.Content, "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet");
+    }
 }

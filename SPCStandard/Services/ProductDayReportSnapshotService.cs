@@ -1,4 +1,6 @@
 using SPCStandard.Contracts;
+using System.Security.Cryptography;
+using System.Text;
 
 namespace SPCStandard.Services;
 
@@ -49,11 +51,16 @@ public sealed class ProductDayReportSnapshotService(ProductDayChartQuery query, 
             filters.Month,
             filters.TimeZoneId ?? response.TimeZoneId,
             response.TimeZoneId,
-            response.TimeZoneId,
+            TimeZoneInfo.Local.Id,
             Utc(response.FromUtc),
             Utc(response.ToUtcExclusive),
             Utc(generatedAt),
-            filters);
+            filters,
+            FilterFingerprint(filters),
+            ProductDayReportContracts.SchemaVersion,
+            Utc(response.FromUtc),
+            Utc(response.ToUtcExclusive),
+            response.Paging.TotalPoints);
 
         var points = cards.SelectMany(x => x.Points).ToArray();
         var summary = new ProductDayReportSummary(
@@ -153,6 +160,19 @@ public sealed class ProductDayReportSnapshotService(ProductDayChartQuery query, 
 
     private static string? Normalize(string? value)
         => string.IsNullOrWhiteSpace(value) ? null : value.Trim();
+
+    private static string FilterFingerprint(ProductDayReportFilters filters)
+    {
+        var canonical = string.Join("|", [
+            filters.Date?.ToString("yyyy-MM-dd", System.Globalization.CultureInfo.InvariantCulture) ?? "",
+            filters.Year?.ToString(System.Globalization.CultureInfo.InvariantCulture) ?? "",
+            filters.Month?.ToString(System.Globalization.CultureInfo.InvariantCulture) ?? "",
+            filters.ProductSerialNumber ?? "", filters.ProductName ?? "", filters.MachineName ?? "",
+            filters.TimeZoneId ?? "", filters.Page.ToString(System.Globalization.CultureInfo.InvariantCulture),
+            filters.PageSize.ToString(System.Globalization.CultureInfo.InvariantCulture),
+            filters.MaxPoints.ToString(System.Globalization.CultureInfo.InvariantCulture)]);
+        return Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(canonical))).ToLowerInvariant();
+    }
 
     private static DateTime Utc(DateTime value)
         => DateTime.SpecifyKind(value, DateTimeKind.Utc);

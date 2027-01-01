@@ -35,7 +35,12 @@ public sealed record ProductDayReportQueryMetadata(
     DateTime FromUtc,
     DateTime ToUtcExclusive,
     DateTime GeneratedAtUtc,
-    ProductDayReportFilters Filters);
+    ProductDayReportFilters Filters,
+    string FilterFingerprint = "",
+    string CalculationVersion = ProductDayReportContracts.SchemaVersion,
+    DateTime? CompleteCalculationFromUtc = null,
+    DateTime? CompleteCalculationToUtcExclusive = null,
+    int CompletePointCount = 0);
 
 public enum ProductDayReportStatus
 {

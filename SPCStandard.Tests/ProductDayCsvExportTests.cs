@@ -1,5 +1,6 @@
 using System.Globalization;
 using System.Text;
+using ClosedXML.Excel;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 using SPCStandard.Contracts;
@@ -11,6 +12,30 @@ namespace SPCStandard.Tests;
 
 public partial class SpcIntegrationTests
 {
+    [Fact]
+    public async Task ProductDayXlsxOpensAndUsesTheSameSnapshotCountsAsCsv()
+    {
+        var test = await Submit(Input("xlsx-export"));
+        var request = new ReportExportRequest(new ProductDayChartQueryRequest(
+            "SN-001", "机台1", DateOnly.FromDateTime(test.ReceivedAt), "UTC"), "operator");
+        var result = await InScope(async sp =>
+        {
+            var service = sp.GetRequiredService<ReportExportService>();
+            var csv = await service.ExportProductDayAsync(request);
+            var xlsx = await service.ExportProductDayXlsxAsync(request);
+            return (csv, xlsx);
+        });
+
+        Assert.EndsWith(".xlsx", result.xlsx.FileName, StringComparison.Ordinal);
+        Assert.Equal(result.csv.TotalPoints, result.xlsx.TotalPoints);
+        Assert.Equal(result.csv.ExportedPoints, result.xlsx.ExportedPoints);
+        using var workbook = new XLWorkbook(new MemoryStream(result.xlsx.Content));
+        Assert.Equal(new[] { "Summary", "Cards", "ControlLimits", "Points", "RuleHits", "QueryMetadata" },
+            workbook.Worksheets.Select(x => x.Name).ToArray());
+        Assert.Equal("ResultId", workbook.Worksheet("Points").Cell(1, 10).GetString());
+        Assert.Equal("Rule", workbook.Worksheet("RuleHits").Cell(1, 6).GetString());
+    }
+
     [Fact]
     public async Task ProductDayExportUsesEachPointProductWhenProductFilterIsOmitted()
     {
