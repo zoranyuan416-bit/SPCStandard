@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Text;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
@@ -137,10 +138,107 @@ public partial class SpcIntegrationTests
         Assert.Contains("历史SN快照", values[Array.IndexOf(header, "SNMappingNote")]);
     }
 
-    private Task<ReportExportResult> Export(DateOnly date, string? sn = "SN-001")
+    [Fact]
+    public async Task ProductDayExportKeepsProcessLocalDisplayAcrossCrossYearRequestTimeZones()
+    {
+        var testedAtUtc = new DateTime(2026, 1, 1, 0, 30, 0, DateTimeKind.Utc);
+        var receivedAtUtc = testedAtUtc.AddMinutes(1);
+        await Submit(Input("cross-year-time-zone") with { TestedAt = new DateTimeOffset(testedAtUtc) },
+            new SubmissionReceipt(receivedAtUtc, 301));
+
+        var cases = new[]
+        {
+            (Zone: "China Standard Time", Date: new DateOnly(2026, 1, 1),
+                FromUtc: new DateTime(2025, 12, 31, 16, 0, 0, DateTimeKind.Utc),
+                ToUtc: new DateTime(2026, 1, 1, 16, 0, 0, DateTimeKind.Utc)),
+            (Zone: "UTC", Date: new DateOnly(2026, 1, 1),
+                FromUtc: new DateTime(2026, 1, 1, 0, 0, 0, DateTimeKind.Utc),
+                ToUtc: new DateTime(2026, 1, 2, 0, 0, 0, DateTimeKind.Utc)),
+            (Zone: "Eastern Standard Time", Date: new DateOnly(2025, 12, 31),
+                FromUtc: new DateTime(2025, 12, 31, 5, 0, 0, DateTimeKind.Utc),
+                ToUtc: new DateTime(2026, 1, 1, 5, 0, 0, DateTimeKind.Utc))
+        };
+
+        foreach (var item in cases)
+        {
+            var result = await Export(item.Date, zone: item.Zone);
+            Assert.Equal((1, 1, false), (result.TotalPoints, result.ExportedPoints, result.Truncated));
+            var row = CsvDataRow(result);
+            Assert.Equal("件1", row["Product"]);
+            Assert.Equal("SN-001", row["SN"]);
+            Assert.Equal("机台1", row["Machine"]);
+            Assert.Equal("测试现场", row["Site"]);
+            Assert.Equal(item.Zone, row["TimeZone"]);
+            Assert.Equal(ToUtcText(item.FromUtc), row["FromUtc"]);
+            Assert.Equal(ToUtcText(item.ToUtc), row["ToUtc"]);
+            Assert.Equal(ToUtcText(testedAtUtc), row["TestedAtUtc"]);
+            Assert.Equal(ToUtcText(receivedAtUtc), row["ReceivedAtUtc"]);
+            Assert.Equal(ProductDayChartTimeSource.TestedAt.ToString(), row["TimeSource"]);
+            Assert.Equal(TimeZoneInfo.Local.Id, row["DisplayTimeZone"]);
+            Assert.Equal(LocalText(testedAtUtc), row["TestedAtLocal"]);
+        }
+    }
+
+    [Fact]
+    public async Task ProductDayExportKeepsProcessLocalDisplayAcrossNewYorkDstBoundaries()
+    {
+        var springTestedAt = new DateTime(2026, 3, 8, 6, 30, 0, DateTimeKind.Utc);
+        var springReceivedAt = springTestedAt.AddMinutes(1);
+        var fallTestedAt = new DateTime(2026, 11, 1, 5, 30, 0, DateTimeKind.Utc);
+        var fallReceivedAt = fallTestedAt.AddMinutes(1);
+        await Submit(Input("dst-spring") with { TestedAt = new DateTimeOffset(springTestedAt) },
+            new SubmissionReceipt(springReceivedAt, 302));
+        await Submit(Input("dst-fall") with { TestedAt = new DateTimeOffset(fallTestedAt) },
+            new SubmissionReceipt(fallReceivedAt, 303));
+
+        var cases = new[]
+        {
+            (Date: new DateOnly(2026, 3, 8), TestedAt: springTestedAt, ReceivedAt: springReceivedAt,
+                FromUtc: new DateTime(2026, 3, 8, 5, 0, 0, DateTimeKind.Utc),
+                ToUtc: new DateTime(2026, 3, 9, 4, 0, 0, DateTimeKind.Utc)),
+            (Date: new DateOnly(2026, 11, 1), TestedAt: fallTestedAt, ReceivedAt: fallReceivedAt,
+                FromUtc: new DateTime(2026, 11, 1, 4, 0, 0, DateTimeKind.Utc),
+                ToUtc: new DateTime(2026, 11, 2, 5, 0, 0, DateTimeKind.Utc))
+        };
+
+        foreach (var item in cases)
+        {
+            var result = await Export(item.Date, zone: "Eastern Standard Time");
+            Assert.Equal((1, 1, false), (result.TotalPoints, result.ExportedPoints, result.Truncated));
+            var row = CsvDataRow(result);
+            Assert.Equal("测试现场", row["Site"]);
+            Assert.Equal("Eastern Standard Time", row["TimeZone"]);
+            Assert.Equal(ToUtcText(item.FromUtc), row["FromUtc"]);
+            Assert.Equal(ToUtcText(item.ToUtc), row["ToUtc"]);
+            Assert.Equal(ToUtcText(item.TestedAt), row["TestedAtUtc"]);
+            Assert.Equal(ToUtcText(item.ReceivedAt), row["ReceivedAtUtc"]);
+            Assert.Equal(ProductDayChartTimeSource.TestedAt.ToString(), row["TimeSource"]);
+            Assert.Equal(TimeZoneInfo.Local.Id, row["DisplayTimeZone"]);
+            Assert.Equal(LocalText(item.TestedAt), row["TestedAtLocal"]);
+        }
+    }
+
+    private Task<ReportExportResult> Export(DateOnly date, string? sn = "SN-001", string zone = "UTC")
         => InScope(sp => sp.GetRequiredService<ReportExportService>().ExportProductDayAsync(
             new ReportExportRequest(new ProductDayChartQueryRequest(
-                sn, "机台1", date, "UTC"), "operator")));
+                sn, "机台1", date, zone), "operator")));
+
+    private static Dictionary<string, string> CsvDataRow(ReportExportResult result)
+    {
+        var lines = Encoding.UTF8.GetString(result.Content).TrimEnd('\r', '\n').Split("\r\n");
+        var header = ParseCsvLine(lines[0]);
+        var values = ParseCsvLine(Assert.Single(lines.Skip(1)));
+        Assert.Equal(header.Length, values.Length);
+        return header.Select((name, index) => (name, Value: values[index]))
+            .ToDictionary(x => x.name, x => x.Value);
+    }
+
+    private static string ToUtcText(DateTime value)
+        => DateTime.SpecifyKind(value, DateTimeKind.Utc).ToString("O", CultureInfo.InvariantCulture);
+
+    private static string LocalText(DateTime utc)
+        => TimeZoneInfo.ConvertTimeFromUtc(DateTime.SpecifyKind(utc, DateTimeKind.Utc), TimeZoneInfo.Local)
+            .ToString("O", CultureInfo.InvariantCulture);
 
     private static string[] ParseCsvLine(string line)
     {

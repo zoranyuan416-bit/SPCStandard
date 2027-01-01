@@ -152,9 +152,10 @@ public sealed class ReportExportService(
                    leaveOpen: true))
         {
             WriteRow(writer, Header);
-            // QueryAsync already validated this identifier on the same host;
-            // use the requested site zone for the local-time export column.
-            var displayZone = TimeZoneInfo.FindSystemTimeZoneById(response.TimeZoneId);
+            // The request time zone defines the query window only.  TestedAtLocal
+            // is intentionally rendered in the time zone of the running process;
+            // keep the request zone visible in the TimeZone metadata column.
+            var displayZone = TimeZoneInfo.Local;
             if (response.Paging.ReturnedPoints == 0)
                 WriteMetadataRow(writer, response, generatedAt);
             // ProductDay's query order is CurveTime, ReceivedAt, TestId, then
