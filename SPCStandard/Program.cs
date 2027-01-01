@@ -72,9 +72,10 @@ builder.Services.AddScoped<MachineSpcService>();
 builder.Services.AddScoped<FileImportService>();
 builder.Services.AddScoped<XmlImportService>();
 builder.Services.AddScoped<XmlCollectionService>();
-builder.Services.AddScoped<ProductDayChartBaselineService>();
-builder.Services.AddScoped<ProductDayChartQuery>();
-builder.Services.AddScoped<ReportExportService>();
+  builder.Services.AddScoped<ProductDayChartBaselineService>();
+  builder.Services.AddScoped<ProductDayChartQuery>();
+  builder.Services.AddScoped<ProductDayReportSnapshotService>();
+  builder.Services.AddScoped<ReportExportService>();
 builder.Services.AddScoped<IProductDayChartBaselineProvider, ProductDayChartBaselineProvider>();
 builder.Services.AddScoped<IProductDayChartRuleService, ProductDayChartRuleService>();
 // 后台任务：一个负责 SPC 过期状态同步，一个负责 UNC 目录 XML 自动采集。

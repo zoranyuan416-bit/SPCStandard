@@ -46,9 +46,9 @@ public sealed class ProductDayChartQuery(SpcDbContext db, IProductDayChartRuleSe
         => QueryCoreAsync(request, export: false, ct);
 
     /// <summary>
-    /// Loads the complete filtered ProductDay sequence for an export.  The
-    /// chart API deliberately keeps its 2,000-point page limit; an export must
-    /// not use that presentation limit or evaluate rules one page at a time.
+    /// Loads the complete filtered ProductDay sequence for the report
+    /// snapshot. It uses the shared 20,000-point hard cap and evaluates rules
+    /// against the complete filtered sequence before truncating visible rows.
     /// </summary>
     public Task<ProductDayChartResponse> QueryForExportAsync(ProductDayChartQueryRequest request,
         CancellationToken ct = default)
@@ -134,6 +134,8 @@ public sealed class ProductDayChartQuery(SpcDbContext db, IProductDayChartRuleSe
                 row.TestNest, row.Temperature, row.Parameter, row.Unit, date, zone.Id,
                 context.Concat(fullGroup).Select(ToPoint).ToArray(), row.PartName, controlLine,
                 isMonth ? context.Count : null), ct);
+            if (isMonth)
+                summary = summary with { ContextPointCount = context.Count };
             if (isMonth)
             {
                 var last = fullGroup.LastOrDefault(x => x.Value.HasValue);

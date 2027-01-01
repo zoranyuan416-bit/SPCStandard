@@ -10,6 +10,8 @@
     const initialMessage = message.textContent;
     const results = byId('pd-results');
     const warning = byId('pd-warning');
+    const printButton = byId('pd-print-report');
+    const reportSummary = byId('pd-report-summary');
     const details = byId('pd-details');
     const maxPoints = Number(form.dataset.maxPoints);
     const text = (zh, en) => document.documentElement.lang === 'en-US' ? en : zh;
@@ -77,10 +79,6 @@
         return match ? validPeriod(match[1], match[2]) : null;
     };
     const selectedPeriod = () => periodFromValue(monthField?.value) || periodFromValue(legacyDateField?.value);
-    const periodFromBody = body => {
-        const direct = validPeriod(body?.year, body?.month);
-        return direct || periodFromValue(body?.date);
-    };
     const periodKey = period => period ? `${period.year}-${period.month}` : '';
     let productSource = productInput?.value.trim() ? 'manual' : 'select';
     function productQueryValue() {
@@ -91,7 +89,7 @@
         return manual || selected;
     }
     function queryString() {
-        const query = new URLSearchParams({ pageSize: form.dataset.pageSize, maxPoints });
+        const query = new URLSearchParams({ page: '1', pageSize: form.dataset.pageSize, maxPoints });
         for (const name of queryFields) {
             const control = fields[name];
             if (!control) continue;
@@ -116,6 +114,108 @@
         if (selectedProduct) query.set('productName', selectedProduct);
         else query.delete('productName');
         return query;
+    }
+
+    // ProductDayReportSnapshot v1 is the single report source. Keep this
+    // adapter aligned with ProductDayReportContracts.cs; the page does not
+    // infer fields from the legacy chart response or recalculate rules.
+    const reportSnapshotAdapter = Object.freeze({
+        fromSnapshot(snapshot) {
+            if (!snapshot || snapshot.schemaVersion !== 'product-day-report.v1' ||
+                !snapshot.query || !snapshot.summary || !Array.isArray(snapshot.cards)) {
+                throw new Error('Invalid ProductDay report snapshot');
+            }
+            const query = snapshot.query;
+            const summary = snapshot.summary;
+            const filters = query.filters;
+            const datePeriod = periodFromValue(query.date);
+            const monthPeriod = validPeriod(query.year, query.month);
+            const period = datePeriod || monthPeriod;
+            const start = timestamp(query.fromUtc), end = timestamp(query.toUtcExclusive);
+            if (!period || !(end > start) || typeof query.displayTimeZone !== 'string' || !query.displayTimeZone) {
+                throw new Error('Invalid ProductDay report query metadata');
+            }
+            const panels = new Map();
+            for (const card of snapshot.cards) {
+                const key = card?.key;
+                if (!key || !card.controlLine || !card.rules || !Array.isArray(card.points)) {
+                    throw new Error('Invalid ProductDay report card');
+                }
+                const product = key.product || '';
+                const machineName = key.testerMachine || '';
+                const siteName = key.site || '';
+                const testNest = key.testNest || '';
+                const temperature = key.temperature;
+                const parameter = key.parameter || '';
+                const unit = key.unit || '';
+                const nestKey = JSON.stringify([machineName, siteName, testNest]);
+                const panelKey = JSON.stringify([product, machineName, siteName, testNest, temperature, parameter, unit]);
+                panels.set(panelKey, {
+                    product, machineName, siteName,
+                    position: testNest || text('未记录载台', 'No nest recorded'), nestKey,
+                    temperature: display(temperature), parameter, unit,
+                    baseline: card.controlLine, control: card.rules,
+                    segments: card.controlSegments.map(segment => ({
+                        fromUtc: segment.fromUtc ?? null,
+                        toUtcExclusive: segment.toUtcExclusive ?? null,
+                        controlLine: segment.controlLine
+                    })),
+                    pts: card.rules.ptsInfo,
+                    validPointCount: validCount(card.rules.validPointCount),
+                    specification: card.specification,
+                    points: card.points.map(adaptPoint)
+                });
+            }
+            return {
+                year: period.year, month: period.month,
+                period: periodKey(period), date: query.date || periodKey(period),
+                zone: query.displayTimeZone, start, end,
+                total: validCount(summary.totalPoints) ?? 0,
+                loaded: validCount(summary.visiblePoints) ?? 0,
+                pages: 1, partial: !!summary.truncated, next: null, panels,
+                report: { snapshot, query, filters, summary }
+            };
+        }
+    });
+
+    const reportValue = value => value === null || value === undefined || value === ''
+        ? text('全部', 'All') : String(value);
+    function renderReportSummary(day, seriesCount) {
+        if (!reportSummary || !day) return;
+        const snapshot = day.report;
+        const field = name => reportSummary.querySelector(`[data-report-field="${name}"]`);
+        const setField = (name, value) => {
+            const node = field(name);
+            if (node) node.textContent = reportValue(value);
+        };
+        setField('period', day.period);
+        setField('zone', day.zone);
+        setField('tester', snapshot.filters?.machineName);
+        setField('product', snapshot.filters?.productName);
+        setField('parameter', fields.namedItem('item')?.value);
+        setField('temperature', fields.temperature?.value);
+        setField('nest', fields.testNest?.selectedOptions?.[0]?.textContent && fields.testNest.value
+            ? fields.testNest.selectedOptions[0].textContent : '');
+        setField('series', seriesCount);
+        setField('total', snapshot.summary.totalPoints);
+        setField('loaded', snapshot.summary.visiblePoints);
+        setField('truncated', snapshot.summary.truncated ? text('是', 'Yes') : text('否', 'No'));
+        const adapterNote = reportSummary.querySelector('.pd-report-adapter-note');
+        if (adapterNote) {
+            adapterNote.textContent = text(
+                `报告适配层状态：${snapshot.snapshot.schemaVersion}。卡片、规格限、控制线和规则均来自服务端快照。`,
+                `Report adapter status: ${snapshot.snapshot.schemaVersion}. Cards, specifications, control lines and rules come from the server snapshot.`
+            );
+        }
+        const truncation = reportSummary.querySelector('.pd-report-truncation');
+        if (truncation) {
+            truncation.hidden = !snapshot.summary.truncated;
+            truncation.textContent = text(
+                `报告已截断：已加载 ${snapshot.summary.visiblePoints} / ${snapshot.summary.totalPoints} 点，规则状态仍以服务端返回结果为准；请缩小筛选范围查看未加载点。`,
+                `Report truncated: ${snapshot.summary.visiblePoints} / ${snapshot.summary.totalPoints} points are loaded. Rule status remains the server result; narrow the filters to view points that were not loaded.`
+            );
+        }
+        reportSummary.hidden = false;
     }
 
     const positiveId = value => Number.isSafeInteger(value) && value > 0;
@@ -145,106 +245,7 @@
         };
     }
 
-    const lineIdentity = line => JSON.stringify([
-        line?.matchKey ?? null, line?.version ?? null,
-        line?.effectiveFromUtc ?? null, line?.effectiveToUtc ?? null
-    ]);
     const lineShape = line => line && typeof line === 'object' ? line : { status: 'NotConfigured' };
-    const controlSegments = (group, body, points = []) => {
-        const supplied = Array.isArray(group?.controlLineSegments)
-            ? group.controlLineSegments.filter(segment => segment && typeof segment === 'object' && segment.controlLine)
-            : [];
-        if (supplied.length) return supplied.map(segment => ({
-            fromUtc: segment.fromUtc ?? null,
-            toUtcExclusive: segment.toUtcExclusive ?? null,
-            controlLine: lineShape(segment.controlLine)
-        }));
-        const line = lineShape(group?.controlLine);
-        const firstTime = points.map(point => timestamp(point?.curveTime)).find(Number.isFinite);
-        return [{
-            fromUtc: line.effectiveFromUtc ?? (Number.isFinite(firstTime) ? new Date(firstTime).toISOString() : body.fromUtc),
-            toUtcExclusive: line.effectiveToUtc ?? null,
-            controlLine: line
-        }];
-    };
-    const mergeSegments = (current, incoming) => {
-        const combined = [...(Array.isArray(current) ? current : [])];
-        for (const segment of Array.isArray(incoming) ? incoming : []) {
-            const duplicate = combined.some(item => item.fromUtc === segment.fromUtc &&
-                item.toUtcExclusive === segment.toUtcExclusive && lineIdentity(item.controlLine) === lineIdentity(segment.controlLine) &&
-                JSON.stringify(item.controlLine) === JSON.stringify(segment.controlLine));
-            if (!duplicate) combined.push(segment);
-        }
-        return combined;
-    };
-
-    // Paging happens before grouping in ProductDayChartQuery. Append in server order, even at equal times.
-    function appendPage(day, body, query) {
-        const period = periodFromBody(body);
-        const periodQuery = validPeriod(query.get('year'), query.get('month')) || periodFromValue(query.get('date'));
-        const timeZoneId = body?.timeZoneId ?? body?.siteTimeZoneId ?? body?.siteTimeZone ?? '';
-        const { fromUtc, toUtcExclusive, groups, paging } = body;
-        const start = timestamp(fromUtc), end = timestamp(toUtcExclusive);
-        if (!period || !periodQuery || periodKey(period) !== periodKey(periodQuery) || !Array.isArray(groups) ||
-            !(end > start) || !timeZoneId || !paging || paging.page !== Number(query.get('page')) ||
-            (body.productName ?? '') !== (query.get('productName') ?? '') ||
-            !Number.isSafeInteger(paging.totalPoints) || paging.totalPoints < 0) throw new Error('Invalid chart page');
-        if (!day) {
-            day = { year: period.year, month: period.month, period: periodKey(period), date: periodKey(period),
-                zone: timeZoneId, start, end, total: paging.totalPoints, loaded: 0, panels: new Map(), ids: new Set() };
-        } else if (day.start !== start || day.end !== end || day.zone !== timeZoneId || day.total !== paging.totalPoints ||
-            day.period !== periodKey(period)) {
-            throw new Error('Chart changed between pages');
-        }
-        let count = 0;
-        for (const group of groups) {
-            const points = Array.isArray(group.points) ? group.points : [];
-            const controlLine = lineShape(group.controlLine);
-            const rules = group.rules && typeof group.rules === 'object' ? group.rules : {};
-            const groupProduct = group.productName ?? body.productName ?? '';
-            const segments = controlSegments(group, body, points);
-            const pts = group.pts ?? rules.ptsInfo;
-            const validPointCount = validCount(group.validPointCount) ?? validCount(pts?.validPointCount) ?? validCount(rules.validPointCount);
-            const { machineName, siteName, testNest, temperature, parameter, unit } = group;
-            // Product is part of the query identity even when the server has
-            // already filtered the points. Keeping it in the key prevents a
-            // stale response from ever being appended to another product.
-            const key = JSON.stringify([groupProduct, machineName, siteName, testNest, temperature, parameter, unit]);
-            let panel = day.panels.get(key);
-            if (!panel) {
-                panel = {
-                    product: groupProduct, machineName, siteName, position: testNest || text('未记录载台', 'No nest recorded'),
-                    nestKey: JSON.stringify([machineName, siteName, testNest]), temperature: display(temperature),
-                    parameter, unit, baseline: controlLine, control: rules, segments, pts, validPointCount, points: []
-                };
-                day.panels.set(key, panel);
-            } else {
-                // Providers evaluate one page at a time. Do not pick a winner when summaries disagree.
-                panel.paged = true;
-                if (JSON.stringify(panel.baseline) !== JSON.stringify(controlLine)) panel.baseline = null;
-                if (JSON.stringify(panel.control) !== JSON.stringify(rules)) panel.control = null;
-                panel.segments = mergeSegments(panel.segments, segments);
-                if (JSON.stringify(panel.pts) !== JSON.stringify(pts)) panel.pts = null;
-                if (panel.validPointCount !== validPointCount) panel.validPointCount = null;
-            }
-            for (const point of points) {
-                count++;
-                if (day.loaded >= maxPoints) continue;
-                if (day.ids.has(point.resultId)) throw new Error('Overlapping chart pages');
-                day.ids.add(point.resultId);
-                panel.points.push(adaptPoint(point));
-                day.loaded++;
-            }
-        }
-        if (count !== paging.returnedPoints || day.loaded > day.total) throw new Error('Inconsistent chart counts');
-        day.pages = paging.page;
-        // truncated is totalPoints > pageSize, so it can still be true on the last complete page.
-        day.partial = day.loaded < day.total || paging.hasNextPage || (paging.truncated && day.pages === 1);
-        day.next = paging.hasNextPage && paging.nextPage === paging.page + 1 && count > 0 && day.loaded < maxPoints
-            ? paging.nextPage : null;
-        return day;
-    }
-
     const lineLimits = line => {
         const canonical = has(line, 'cl') || has(line, 'ucl') || has(line, 'lcl') || has(line, 'sigma');
         return {
@@ -755,7 +756,7 @@
     }
 
     function review(panel, day, clock, title) {
-        byId('pd-detail-title').textContent = `${title} · ${panel.parameter} ${panel.unit}`;
+        byId('pd-detail-title').textContent = title;
         byId('pd-detail-info').textContent = `${day.date} · ${clock.zone} · ${text('基线来源', 'Baseline source')}: ${display(panel.baseline?.source)} · ${text('版本', 'Version')}: ${display(panel.baseline?.version)} · ${text('有效日点数', 'Valid day points')}: ${display(panel.valid)} / ${panel.points.length}`;
         renderRuleDetails(details.querySelector('.pd-detail-rules'), details.querySelector('.pd-detail-overall'), panel);
         const body = details.querySelector('tbody');
@@ -795,11 +796,42 @@
     function panelFor(panel, day, clock) {
         const card = byId('pd-panel').content.firstElementChild.cloneNode(true);
         const productTitle = panel.product ? `${panel.product} · ` : '';
-        const title = `${productTitle}${panel.temperature} °C · ${panel.position} · ${panel.machineName} · ${panel.siteName}`;
+        const title = `${productTitle}${panel.temperature} °C · ${panel.position} · ${panel.machineName} · ${panel.siteName} · ${display(panel.parameter)} ${display(panel.unit)}`;
         card.querySelector('h2').textContent = title;
+        card.setAttribute('aria-label', title);
+        card.dataset.seriesKey = JSON.stringify([
+            panel.product, panel.machineName, panel.siteName, panel.position,
+            panel.temperature, panel.parameter, panel.unit
+        ]);
         const button = card.querySelector('.pd-review');
         button.disabled = !panel.points.length;
         button.addEventListener('click', () => review(panel, day, clock, title));
+        const cardDetail = card.querySelector('.pd-card-detail-link');
+        const firstDetail = panel.points.find(point => point.review)?.review;
+        if (cardDetail) {
+            cardDetail.hidden = !firstDetail;
+            if (firstDetail) cardDetail.href = firstDetail;
+            else cardDetail.removeAttribute('href');
+        }
+        const specifications = card.querySelector('.pd-spec-limits tbody');
+        if (specifications) {
+            panel.points.forEach((point, index) => {
+                const row = specifications.insertRow();
+                const specification = panel.specification || {};
+                const values = [index + 1, point.lower ?? specification.lower,
+                    point.target ?? specification.target, point.upper ?? specification.upper];
+                values.forEach(value => {
+                    const cell = row.insertCell();
+                    cell.textContent = display(value);
+                });
+            });
+            if (!panel.points.length) {
+                const row = specifications.insertRow();
+                const cell = row.insertCell();
+                cell.colSpan = 4;
+                cell.textContent = text('没有测量点规格快照', 'No measurement specification snapshot');
+            }
+        }
         const { ucl, cl, lcl, sigma, upper1Sigma, lower1Sigma } = panel.limits;
         const row = [`${panel.parameter} ${panel.unit}`, display(ucl), display(cl), display(lcl),
             sigmaDisplay(sigma), sigmaDisplay(upper1Sigma), sigmaDisplay(lower1Sigma)];
@@ -894,6 +926,8 @@
         clearCharts();
         refreshChoices([]);
         results.setAttribute('aria-busy', 'false');
+        if (printButton) printButton.disabled = true;
+        if (reportSummary) reportSummary.hidden = true;
         byId('pd-login').hidden = true;
         showMessage(initialMessage);
     }
@@ -921,6 +955,8 @@
         }
         const empty = count === 0 ? emptyMonthFor(day, clock) : null;
         results.replaceChildren(...(empty ? [empty] : rows.values()));
+        renderReportSummary(day, count);
+        if (printButton) printButton.disabled = false;
         const axis = clock.zone === day.zone || !day.zone ? clock.zone : `${day.zone} · ${text('横轴', 'Axis')}: ${clock.zone}`;
         const coverage = text(`已加载 ${day.loaded} / ${day.total} 点（${day.pages} 页）`, `Loaded ${day.loaded} / ${day.total} points (${day.pages} pages)`);
         const summary = count ? text(`${count} 个序列`, `${count} series`) : day.loaded
@@ -947,32 +983,28 @@
         results.setAttribute('aria-busy', 'true');
         showMessage(text('正在加载月曲线…', 'Loading monthly charts…'), 'loading');
         try {
-            let day;
-            do {
-                query.set('page', day?.next ?? 1);
-                const response = await fetch(`${form.dataset.api}?${query}`, {
-                    cache: 'no-store', credentials: 'same-origin', headers: { Accept: 'application/json' }, signal: controller.signal
-                });
-                if (request !== controller) return;
-                if (response.status === 401 || response.redirected) {
-                    byId('pd-login').hidden = false;
-                    showMessage(text('登录已失效，请重新登录。', 'Session expired. Sign in again.'), 'error');
-                    return;
-                }
-                if (!response.ok) {
-                    const errors = new Map([
-                        [400, text('查询条件无效，请检查年月、时区及筛选条件。', 'Check the year, month, time zone and filters.')],
-                        [403, text('当前账号没有查看权限。', 'You do not have permission to view these records.')],
-                        [404, text('找不到指定机台或月曲线服务。', 'The tester or chart service was not found.')]
-                    ]);
-                    showMessage(errors.get(response.status) || text(`查询失败（${response.status}），请稍后重试。`, `Request failed (${response.status}). Try again later.`), 'error');
-                    return;
-                }
-                const body = await response.json();
-                if (request !== controller) return;
-                day = appendPage(day, body, query);
-                showMessage(text(`正在加载月曲线… ${day.loaded} / ${day.total}`, `Loading monthly charts… ${day.loaded} / ${day.total}`), 'loading');
-            } while (day.next);
+            const response = await fetch(`${form.dataset.reportApi}?${query}`, {
+                cache: 'no-store', credentials: 'same-origin', headers: { Accept: 'application/json' }, signal: controller.signal
+            });
+            if (request !== controller) return;
+            if (response.status === 401 || response.redirected) {
+                byId('pd-login').hidden = false;
+                showMessage(text('登录已失效，请重新登录。', 'Session expired. Sign in again.'), 'error');
+                return;
+            }
+            if (!response.ok) {
+                const errors = new Map([
+                    [400, text('查询条件无效，请检查年月、时区及筛选条件。', 'Check the year, month, time zone and filters.')],
+                    [403, text('当前账号没有查看权限。', 'You do not have permission to view these records.')],
+                    [404, text('找不到指定机台或报告服务。', 'The tester or report service was not found.')]
+                ]);
+                showMessage(errors.get(response.status) || text(`查询失败（${response.status}），请稍后重试。`, `Request failed (${response.status}). Try again later.`), 'error');
+                return;
+            }
+            const snapshot = await response.json();
+            if (request !== controller) return;
+            const day = reportSnapshotAdapter.fromSnapshot(snapshot);
+            showMessage(text(`正在加载月曲线… ${day.loaded} / ${day.total}`, `Loading monthly charts… ${day.loaded} / ${day.total}`), 'loading');
             refreshChoices([...day.panels.values()], previous);
             renderDay(day);
             loadedDay = day;
@@ -987,6 +1019,23 @@
     }
 
     let monthEdited = false;
+    function printReport() {
+        if (!loadedDay) return;
+        const board = byId('pd-board');
+        if (!board) return;
+        const cardDetails = [...board.querySelectorAll('.pd-card-details')];
+        const states = cardDetails.map(node => node.open);
+        cardDetails.forEach(node => { node.open = true; });
+        board.classList.add('pd-print-mode');
+        const restore = () => {
+            board.classList.remove('pd-print-mode');
+            cardDetails.forEach((node, index) => { node.open = states[index]; });
+        };
+        window.addEventListener('afterprint', restore, { once: true });
+        if (typeof window.print === 'function') window.print();
+        else restore();
+    }
+    printButton?.addEventListener('click', printReport);
     form.addEventListener('submit', event => { event.preventDefault(); load(); });
     form.addEventListener('input', event => {
         if (event.target === monthField || event.target === legacyDateField) monthEdited = true;

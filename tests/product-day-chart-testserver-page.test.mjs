@@ -65,12 +65,14 @@ async function openPage() {
         try {
             const absolute = new URL(url, window.location.href);
             assert.equal(absolute.origin, window.location.origin);
-            assert.equal(absolute.pathname, '/api/spc/product-day');
+            assert.equal(absolute.pathname, '/api/spc/product-day/report');
             assert.equal(options.credentials, 'same-origin');
             assert.equal(options.headers.Accept, 'application/json');
             const response = await get(absolute.pathname + absolute.search);
             const body = JSON.parse(response.body);
-            requests.push({ url: response.url, status: response.status, body });
+            assert.equal(body.schemaVersion, 'product-day-report.v1');
+            assert.ok(body.query && body.summary && Array.isArray(body.cards));
+            requests.push({ url: response.url, status: response.status, body: legacyChartBody(body) });
             return { ok: true, status: response.status, redirected: false, json: async () => body };
         } catch (error) {
             errors.push(error);
@@ -108,6 +110,30 @@ async function openPage() {
 
     return { dom, html, status, document, form, select, input, candidates, submit, flushDialogCloseEvents,
         change: (element, event) => element.dispatchEvent(new window.Event(event, { bubbles: true })) };
+}
+
+function legacyChartBody(report) {
+    const query = report.query, summary = report.summary, filters = query.filters;
+    const year = query.year ?? Number(query.date.slice(0, 4));
+    const month = query.month ?? Number(query.date.slice(5, 7));
+    const groups = report.cards.map(card => {
+        const key = card.key, line = card.controlLine, spec = card.specification;
+        return {
+            machineName: key.testerMachine, siteName: key.site, testNest: key.testNest,
+            temperature: key.temperature, parameter: key.parameter, unit: key.unit,
+            points: card.points, controlLine: { ...line, lower: spec.lower, target: spec.target, upper: spec.upper },
+            rules: card.rules, productName: key.product,
+            controlLineSegments: card.controlSegments, pts: card.rules.ptsInfo,
+            validPointCount: card.rules.validPointCount
+        };
+    });
+    return {
+        year, month, date: query.date ?? `${year}-${String(month).padStart(2, '0')}-01`,
+        timeZoneId: query.displayTimeZone, fromUtc: query.fromUtc, toUtcExclusive: query.toUtcExclusive,
+        productSerialNumber: filters.productSerialNumber, productName: filters.productName,
+        paging: { page: filters.page, pageSize: filters.pageSize, totalPoints: summary.totalPoints,
+            returnedPoints: summary.exportedPoints, hasNextPage: false, truncated: summary.truncated, nextPage: null }, groups
+    };
 }
 
 function checkRequests(requests, product, pages, selectedMonth = month) {

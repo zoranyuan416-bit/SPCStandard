@@ -159,7 +159,8 @@ public record ProductDayChartRuleSummary(
     IReadOnlyList<ProductDayChartRuleHit>? Rule8Hits = null,
     ProductDayChartPts? PtsInfo = null,
     int ValidPointCount = 0,
-    ProductDayChartOverallStatus OverallStatus = ProductDayChartOverallStatus.NotEnoughData);
+    ProductDayChartOverallStatus OverallStatus = ProductDayChartOverallStatus.NotEnoughData,
+    int ContextPointCount = 0);
 
 public interface IProductDayChartRuleService
 {

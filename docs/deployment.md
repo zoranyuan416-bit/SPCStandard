@@ -19,10 +19,10 @@ C:\SPCStandard
 每次发布前，建议先在 `SPCStandard\SPCStandard.csproj` 中递增版本号：
 
 ```xml
-<Version>1.0.1</Version>
-<AssemblyVersion>1.0.1.0</AssemblyVersion>
-<FileVersion>1.0.1.0</FileVersion>
-<InformationalVersion>1.0.1</InformationalVersion>
+<Version>1.0.3</Version>
+<AssemblyVersion>1.0.3.0</AssemblyVersion>
+<FileVersion>1.0.3.0</FileVersion>
+<InformationalVersion>1.0.3</InformationalVersion>
 ```
 
 在开发机或服务器本机执行：
