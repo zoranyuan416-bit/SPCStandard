@@ -155,13 +155,14 @@
                     position: testNest || text('未记录载台', 'No nest recorded'), nestKey,
                     temperature: display(temperature), parameter, unit,
                     baseline: card.controlLine, control: card.rules,
-                    segments: card.controlSegments.map(segment => ({
+                    segments: (Array.isArray(card.controlSegments) ? card.controlSegments : []).map(segment => ({
                         fromUtc: segment.fromUtc ?? null,
                         toUtcExclusive: segment.toUtcExclusive ?? null,
                         controlLine: segment.controlLine
                     })),
                     pts: card.rules.ptsInfo,
-                    validPointCount: validCount(card.rules.validPointCount),
+                    validPointCount: validCount(card.rules.validPointCount) ??
+                        validCount(card.rules.coverage?.validPointCount),
                     specification: card.specification,
                     points: card.points.map(adaptPoint)
                 });
@@ -182,7 +183,8 @@
         ? text('全部', 'All') : String(value);
     function renderReportSummary(day, seriesCount) {
         if (!reportSummary || !day) return;
-        const snapshot = day.report;
+        const report = day.report;
+        const summary = report.summary;
         const field = name => reportSummary.querySelector(`[data-report-field="${name}"]`);
         const setField = (name, value) => {
             const node = field(name);
@@ -190,29 +192,30 @@
         };
         setField('period', day.period);
         setField('zone', day.zone);
-        setField('tester', snapshot.filters?.machineName);
-        setField('product', snapshot.filters?.productName);
-        setField('parameter', fields.namedItem('item')?.value);
-        setField('temperature', fields.temperature?.value);
+        setField('tester', Array.isArray(summary.testers) ? summary.testers.join(', ') : '');
+        setField('product', Array.isArray(summary.products) ? summary.products.join(', ') : '');
+        setField('parameter', Array.isArray(summary.parameters) ? summary.parameters.join(', ') : '');
+        setField('unit', Array.isArray(summary.units) ? summary.units.join(', ') : '');
+        setField('temperature', text('契约未提供温度汇总', 'Not supplied by contract'));
         setField('nest', fields.testNest?.selectedOptions?.[0]?.textContent && fields.testNest.value
             ? fields.testNest.selectedOptions[0].textContent : '');
-        setField('series', seriesCount);
-        setField('total', snapshot.summary.totalPoints);
-        setField('loaded', snapshot.summary.visiblePoints);
-        setField('truncated', snapshot.summary.truncated ? text('是', 'Yes') : text('否', 'No'));
+        setField('series', summary.cardCount ?? seriesCount);
+        setField('total', summary.totalPoints);
+        setField('loaded', summary.visiblePoints);
+        setField('truncated', summary.truncated ? text('是', 'Yes') : text('否', 'No'));
         const adapterNote = reportSummary.querySelector('.pd-report-adapter-note');
         if (adapterNote) {
             adapterNote.textContent = text(
-                `报告适配层状态：${snapshot.snapshot.schemaVersion}。卡片、规格限、控制线和规则均来自服务端快照。`,
-                `Report adapter status: ${snapshot.snapshot.schemaVersion}. Cards, specifications, control lines and rules come from the server snapshot.`
+                `报告适配层状态：${report.snapshot.schemaVersion}。卡片、规格限、控制线和规则均来自服务端快照。`,
+                `Report adapter status: ${report.snapshot.schemaVersion}. Cards, specifications, control lines and rules come from the server snapshot.`
             );
         }
         const truncation = reportSummary.querySelector('.pd-report-truncation');
         if (truncation) {
-            truncation.hidden = !snapshot.summary.truncated;
+            truncation.hidden = !summary.truncated;
             truncation.textContent = text(
-                `报告已截断：已加载 ${snapshot.summary.visiblePoints} / ${snapshot.summary.totalPoints} 点，规则状态仍以服务端返回结果为准；请缩小筛选范围查看未加载点。`,
-                `Report truncated: ${snapshot.summary.visiblePoints} / ${snapshot.summary.totalPoints} points are loaded. Rule status remains the server result; narrow the filters to view points that were not loaded.`
+                `报告已截断：已加载 ${summary.visiblePoints} / ${summary.totalPoints} 点，规则状态仍以服务端返回结果为准；请缩小筛选范围查看未加载点。`,
+                `Report truncated: ${summary.visiblePoints} / ${summary.totalPoints} points are loaded. Rule status remains the server result; narrow the filters to view points that were not loaded.`
             );
         }
         reportSummary.hidden = false;
@@ -247,11 +250,10 @@
 
     const lineShape = line => line && typeof line === 'object' ? line : { status: 'NotConfigured' };
     const lineLimits = line => {
-        const canonical = has(line, 'cl') || has(line, 'ucl') || has(line, 'lcl') || has(line, 'sigma');
         return {
-            cl: canonical ? ownNumeric(line, 'cl') : ownNumeric(line, 'target'),
-            ucl: canonical ? ownNumeric(line, 'ucl') : ownNumeric(line, 'upper'),
-            lcl: canonical ? ownNumeric(line, 'lcl') : ownNumeric(line, 'lower'),
+            cl: ownNumeric(line, 'cl'),
+            ucl: ownNumeric(line, 'ucl'),
+            lcl: ownNumeric(line, 'lcl'),
             sigma: ownNumeric(line, 'sigma'),
             upper1Sigma: ownNumeric(line, 'upper1Sigma'),
             lower1Sigma: ownNumeric(line, 'lower1Sigma')
@@ -261,16 +263,7 @@
         const source = lineShape(line);
         return { ...source, status: safeStatus(source.status, 'Unknown'), limits: lineLimits(source) };
     };
-    const hasRuleItemLimits = line => line?.source === 'RuleItem' &&
-        ['cl', 'ucl', 'lcl', 'sigma', 'upper1Sigma', 'lower1Sigma', 'upper2Sigma', 'lower2Sigma']
-            .some(key => numeric(line?.[key]) !== null);
-    const isReadyLine = line => ['Ready', 'Calculated'].includes(line?.status) ||
-        (hasRuleItemLimits(line) && !['NotConfigured', 'NotEnoughData', 'InvalidLimits', 'NotCalculated'].includes(line?.status));
-    const traceableLine = line => hasRuleItemLimits(line) || (typeof line?.version === 'string' && line.version.length > 0 &&
-        typeof line?.source === 'string' && line.source.length > 0 && !!line?.effectiveFromUtc);
-    const noLineValues = line => ({ ...line, limits: {
-        cl: null, ucl: null, lcl: null, sigma: null, upper1Sigma: null, lower1Sigma: null
-    } });
+    const isReadyLine = line => ['Ready', 'Calculated'].includes(line?.status);
     const ruleStatus = value => value && typeof value === 'object' ? value.status : value;
     const overallStatus = value => overallStatuses.has(value) ? value : null;
     const normalizedRules = rules => {
@@ -286,48 +279,18 @@
         source: pts.source === 'LastValidMeasurementOrdinal' ? pts.source : 'Unknown'
     } : null;
 
-    const inPeriod = (value, day) => {
-        const source = value && typeof value === 'object' && has(value, 'time') ? value.time : value;
-        const time = timestamp(source);
-        return Number.isFinite(time) && time >= day.start && time < day.end;
-    };
-    const clipRule = (rules, day) => {
-        const source = rules && typeof rules === 'object' ? rules : {};
-        const result = { ...source };
-        for (const key of ruleKeys) {
-            const hitsKey = `${key}Hits`;
-            if (Array.isArray(source[hitsKey])) result[hitsKey] = source[hitsKey].filter(hit => inPeriod(hit?.curveTime, day));
-            const endKey = `${key}HitEnd`;
-            if (source[endKey] && !inPeriod(source[endKey].curveTime, day)) result[endKey] = null;
-        }
-        return result;
-    };
-
     function visiblePanel(group, day) {
-        // A month response may carry context points for a cross-month rule
-        // calculation. They belong to the service result but never to this
-        // month's chart or read-only detail table.
-        const points = (Array.isArray(group.points) ? group.points : []).filter(point => inPeriod(point, day))
-            .map((point, index) => ({ point, index }))
-            .sort((a, b) => (a.point.time - b.point.time) || (a.index - b.index))
-            .map(({ point }) => point);
+        // ProductDayReportSnapshot already contains the server-selected visible
+        // points for this query. Preserve that order and status verbatim.
+        const points = Array.isArray(group.points) ? group.points : [];
         if (!points.length) return null;
         let baseline = normalizedLine(group.baseline);
-        let control = normalizedRules(clipRule(group.control, day));
+        let control = normalizedRules(group.control);
         let segments = (Array.isArray(group.segments) ? group.segments : []).map(segment => ({
             ...segment, controlLine: normalizedLine(segment.controlLine)
         }));
         const suppliedValid = validCount(group.validPointCount);
-        const allEmpty = points.length > 0 && points.every(point => point.value === null);
         const valid = suppliedValid;
-        const traceable = traceableLine(baseline) || segments.some(segment => traceableLine(segment.controlLine));
-        if (allEmpty && traceable) {
-            baseline = noLineValues({ ...baseline, status: 'NotEnoughData', message: baseline.message || text('所有测量值均缺失，无法计算控制图。', 'All measurements are missing; the control chart cannot be calculated.') });
-            segments = segments.map(segment => ({ ...segment, controlLine: noLineValues({
-                ...segment.controlLine, status: 'NotEnoughData', message: segment.controlLine.message || baseline.message
-            }) }));
-            control = { ...control, rule1: 'NotEnoughData', rule3: 'NotEnoughData', rule8: 'NotEnoughData', pts: 'NotEnoughData', status: 'NotEnoughData', overallStatus: 'NotEnoughData' };
-        }
         const pts = normalizedPts(group.pts || group.control?.ptsInfo);
         return {
             ...group, points, subset: false, baseline, control, segments, pts,
@@ -815,22 +778,12 @@
         }
         const specifications = card.querySelector('.pd-spec-limits tbody');
         if (specifications) {
-            panel.points.forEach((point, index) => {
-                const row = specifications.insertRow();
-                const specification = panel.specification || {};
-                const values = [index + 1, point.lower ?? specification.lower,
-                    point.target ?? specification.target, point.upper ?? specification.upper];
-                values.forEach(value => {
-                    const cell = row.insertCell();
-                    cell.textContent = display(value);
-                });
-            });
-            if (!panel.points.length) {
-                const row = specifications.insertRow();
+            const row = specifications.insertRow();
+            const specification = panel.specification || {};
+            [panel.parameter, specification.lower, specification.target, specification.upper].forEach(value => {
                 const cell = row.insertCell();
-                cell.colSpan = 4;
-                cell.textContent = text('没有测量点规格快照', 'No measurement specification snapshot');
-            }
+                cell.textContent = display(value);
+            });
         }
         const { ucl, cl, lcl, sigma, upper1Sigma, lower1Sigma } = panel.limits;
         const row = [`${panel.parameter} ${panel.unit}`, display(ucl), display(cl), display(lcl),
