@@ -44,9 +44,11 @@ public sealed class ReportExportController(ReportExportService exporter) : Contr
         var requestedZone = string.IsNullOrWhiteSpace(timeZone)
             ? string.IsNullOrWhiteSpace(timeZoneId) ? siteTimeZone : timeZoneId
             : timeZone;
+        // The exporter owns its hard 20,000-point cap.  Page and pageSize are
+        // intentionally left at the chart contract defaults and are ignored by
+        // the export query path.
         var query = new ProductDayChartQueryRequest(requestedSn, requestedMachine, date.GetValueOrDefault(),
-            requestedZone?.Trim() ?? "", 1, ProductDayChartContracts.MaxPoints, ProductDayChartContracts.MaxPoints,
-            requestedProduct, year, month);
+            requestedZone?.Trim() ?? "", ProductName: requestedProduct, Year: year, Month: month);
         var actor = User.FindFirstValue(ClaimTypes.NameIdentifier)
             ?? User.Identity?.Name
             ?? "authenticated-user";
