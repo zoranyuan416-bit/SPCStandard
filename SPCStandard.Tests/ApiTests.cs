@@ -1,5 +1,6 @@
 using System.Net;
 using System.Net.Http.Json;
+using System.Text;
 using System.Text.RegularExpressions;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Identity;
@@ -139,6 +140,56 @@ public class ApiTests : IAsyncLifetime
         Assert.Equal(1, pts.GetProperty("sequence").GetInt32());
         Assert.Equal(point.GetProperty("resultId").GetInt64(), pts.GetProperty("resultId").GetInt64());
         Assert.Equal("2025-12-01", pts.GetProperty("localDate").GetString());
+    }
+
+    [Fact]
+    public async Task ProductDayCsvUsesCookieAuthBomAndAuditsWithoutAllowingApiKey()
+    {
+        Assert.Equal(HttpStatusCode.Unauthorized,
+            (await client.GetAsync("/api/reports/product-day.csv?date=2025-12-01&timeZone=UTC")).StatusCode);
+
+        using var apiClient = factory.CreateClient(new WebApplicationFactoryClientOptions
+        { BaseAddress = new Uri("https://localhost"), AllowAutoRedirect = false });
+        apiClient.DefaultRequestHeaders.Add(ApiKeyAuthentication.HeaderName, "SPCStandard-Test-Key-ChangeMe");
+        Assert.Equal(HttpStatusCode.Unauthorized,
+            (await apiClient.GetAsync("/api/reports/product-day.csv?date=2025-12-01&timeZone=UTC")).StatusCode);
+
+        await Login("operator");
+        client.DefaultRequestHeaders.Add("X-CSRF-TOKEN", Token(await client.GetStringAsync("/Upload")));
+        var upload = new
+        {
+            machineName = "Machine",
+            requestId = "product-day-csv",
+            testedAt = "2025-12-01T00:00:00+08:00",
+            standardParts = new[]
+            {
+                new { partName = "Part", testNest = "LeftA", results = new[] { new { itemName = "Current", value = 1.5m } } }
+            }
+        };
+        Assert.Equal(HttpStatusCode.OK,
+            (await client.PostAsJsonAsync("/api/spc/tests", upload)).StatusCode);
+
+        var response = await client.GetAsync(
+            "/api/reports/product-day.csv?date=2025-12-01&productSn=SN-001&productName=Part&tester=Machine&timeZoneId=China%20Standard%20Time");
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        Assert.Equal("text/csv", response.Content.Headers.ContentType!.MediaType);
+        Assert.Contains("product-day-2025-12-01-", response.Content.Headers.ContentDisposition!.FileName!.Trim('"'));
+        var bytes = await response.Content.ReadAsByteArrayAsync();
+        Assert.True(bytes.Length > 3);
+        Assert.Equal(0xEF, bytes[0]);
+        Assert.Equal(0xBB, bytes[1]);
+        Assert.Equal(0xBF, bytes[2]);
+        var csv = Encoding.UTF8.GetString(bytes);
+        Assert.Contains("TotalPoints,ExportedPoints,Truncated", csv);
+        Assert.Contains("SN-001", csv);
+        Assert.Contains(",1.5,Present,", csv);
+        Assert.Contains("TestedAtUtc", csv);
+
+        await using var scope = factory.Services.CreateAsyncScope();
+        var actions = await scope.ServiceProvider.GetRequiredService<SpcDbContext>().Audits
+            .Where(x => x.Action.StartsWith("Export"))
+            .OrderBy(x => x.Id).Select(x => x.Action).ToListAsync();
+        Assert.Equal(new[] { "ExportStarted", "ExportCompleted" }, actions);
     }
 
     [Fact]

@@ -39,6 +39,7 @@ public sealed class ProductDayChartQuery(SpcDbContext db, IProductDayChartRuleSe
         string PartName,
         ProductSerialNumberStatus SerialNumberStatus,
         string? ProductSerialNumber,
+        string? Message,
         int DayOrdinal = 0);
 
     public async Task<ProductDayChartResponse> QueryAsync(ProductDayChartQueryRequest request, CancellationToken ct = default)
@@ -193,7 +194,7 @@ public sealed class ProductDayChartQuery(SpcDbContext db, IProductDayChartRuleSe
             x.PartTest.SpcTest.MachineName, x.PartTest.SpcTest.Machine.Site.Name, x.PartTest.TestNestName ?? "",
             x.PartTest.Temperature, x.ItemName, x.Unit, x.Actual, x.Target, x.Lower, x.Upper, x.Result,
             x.PartTest.StandardPartId, x.ItemCode, x.PartTest.PartName, x.PartTest.SerialNumberStatus,
-            x.PartTest.SerialNumberSnapshot));
+            x.PartTest.SerialNumberSnapshot, x.Message));
     }
 
     private async Task<ProductDayChartControlLine> ResolveControlLineAsync(
@@ -243,7 +244,8 @@ public sealed class ProductDayChartQuery(SpcDbContext db, IProductDayChartRuleSe
     private static ProductDayChartPoint ToPoint(PointRow row)
         => new(row.ResultId, row.TestId, row.TestNo, Utc(row.CurveTime), Utc(row.ReceivedAt), row.TestedAt is null ? null : Utc(row.TestedAt.Value),
             row.TimeSource, row.MachineName, row.SiteName, row.TestNest, row.Temperature, row.Parameter, row.Unit, row.Value,
-            row.Target, row.Lower, row.Upper, row.Result, row.PartName, row.SerialNumberStatus, row.ProductSerialNumber);
+            row.Target, row.Lower, row.Upper, row.Result, row.PartName, row.SerialNumberStatus, row.ProductSerialNumber,
+            row.Message);
 
     private static DateTime Utc(DateTime value) => DateTime.SpecifyKind(value, DateTimeKind.Utc);
 
