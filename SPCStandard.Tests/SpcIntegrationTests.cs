@@ -30,6 +30,7 @@ public partial class SpcIntegrationTests : IAsyncLifetime
         services.AddScoped<SpcEvaluationService>(); services.AddScoped<SpcTestService>(); services.AddScoped<MachineSpcService>();
         services.AddScoped<XmlImportService>(); services.AddScoped<XmlCollectionService>();
         services.AddScoped<ProductDayChartQuery>();
+        services.AddScoped<ProcessCapabilityService>();
         services.AddLogging(); services.AddScoped<ProductDayReportSnapshotService>(); services.AddScoped<ReportExportService>();
         services.AddScoped<IProductDayChartBaselineProvider, NotConfiguredProductDayChartBaselineProvider>();
         services.AddScoped<IProductDayChartRuleService, ProductDayChartRuleService>();
