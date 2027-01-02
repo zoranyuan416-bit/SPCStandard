@@ -32,7 +32,8 @@ const html = `<!doctype html>
 <section id="pd-report-summary" hidden><h2 id="pd-report-summary-title">Full report summary</h2><p class="pd-report-adapter-note"></p><dl class="pd-report-context">
   <div><dt>Month</dt><dd data-report-field="period"></dd></div><div><dt>Zone</dt><dd data-report-field="zone"></dd></div>
   <div><dt>Tester</dt><dd data-report-field="tester"></dd></div><div><dt>Product</dt><dd data-report-field="product"></dd></div>
-  <div><dt>Parameter</dt><dd data-report-field="parameter"></dd></div><div><dt>Temperature</dt><dd data-report-field="temperature"></dd></div>
+  <div><dt>Parameter</dt><dd data-report-field="parameter"></dd></div><div><dt>Unit</dt><dd data-report-field="unit"></dd></div>
+  <div><dt>Temperature</dt><dd data-report-field="temperature"></dd></div>
   <div><dt>Nest</dt><dd data-report-field="nest"></dd></div><div><dt>Series</dt><dd data-report-field="series"></dd></div>
   <div><dt>Total</dt><dd data-report-field="total"></dd></div><div><dt>Loaded</dt><dd data-report-field="loaded"></dd></div>
   <div><dt>Truncated</dt><dd data-report-field="truncated"></dd></div></dl><p class="pd-report-truncation" hidden></p>
@@ -266,13 +267,13 @@ assert.doesNotMatch(configuredPanel.outerHTML, /2σ|[Ll]ower2Sigma|[Uu]pper2Sigm
 assert.match(configuredPanel.querySelector('h2').textContent, /PCE %$/);
 assert.equal(configuredPanel.getAttribute('aria-label'), configuredPanel.querySelector('h2').textContent);
 assert.deepEqual([...configuredPanel.querySelectorAll('.pd-spec-limits tbody tr')].map(row =>
-    [...row.cells].map(cell => cell.textContent)), [['1', '2', '5', '8'], ['2', '2', '5', '8']],
+    [...row.cells].map(cell => cell.textContent)), [['PCE', '2', '5', '8']],
     'specification snapshots remain separate from control-line values');
 assert.equal(configuredPanel.querySelector('.pd-card-detail-link').getAttribute('href'), '/Test?id=101&resultId=101#result-101');
 assert.equal(configured.document.querySelector('#pd-report-summary').hidden, false);
 assert.match(configured.document.querySelector('.pd-report-adapter-note').textContent, /product-day-report\.v1/);
 assert.deepEqual([...configured.document.querySelectorAll('[data-report-field]')].map(node => node.textContent),
-    ['2026-12', 'UTC', 'All', 'All', 'All', 'All', 'All', '1', '2', '2', 'No'],
+    ['2026-12', 'UTC', 'Tester A', 'All', 'PCE', '%', 'Not supplied by contract', 'All', '1', '2', '2', 'No'],
     'report summary uses the loaded query and response counts');
 let printCalls = 0;
 configured.dom.window.print = () => { printCalls++; };
@@ -581,9 +582,9 @@ empty.groups[0].rules = { ...rules, rule1: 'Calculated', rule3: 'Calculated', ru
 empty.paging.totalPoints = empty.paging.returnedPoints = 2;
 const emptyRendered = await render(empty);
 const emptyPanel = emptyRendered.document.querySelector('.pd-panel');
-assert.equal(emptyPanel.querySelector('.pd-baseline').title, 'NotEnoughData', 'traceable baseline with only null values is not calculated');
-assert.ok([...emptyPanel.querySelectorAll('.pd-rules [data-rule] dd')].every(cell => cell.title === 'NotEnoughData'), 'all-null series rules are not pass');
-assert.equal(emptyPanel.querySelectorAll('.pd-plot .pd-line').length, 1, 'all-null series has no control lines');
+assert.equal(emptyPanel.querySelector('.pd-baseline').title, 'Ready', 'snapshot baseline status is preserved for null values');
+assert.ok([...emptyPanel.querySelectorAll('.pd-rules [data-rule] dd')].some(cell => cell.title === 'Pass'), 'snapshot rule status is preserved for null values');
+assert.equal(emptyPanel.querySelectorAll('.pd-plot .pd-line').length, 6, 'snapshot control lines are preserved for null values');
 assert.equal(emptyPanel.querySelector('.pd-pts-info [data-field="placeholder"]').textContent, 'Yes');
 const noData = response();
 noData.groups = [];

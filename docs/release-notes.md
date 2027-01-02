@@ -1,5 +1,10 @@
 # Release notes
 
+## 1.0.4
+
+- Added snapshot-backed ProductDay CSV and XLSX exports with shared points, limits, rule status, and truncation metadata.
+- Improved the ProductDay snapshot summary and print view while keeping server results authoritative.
+
 ## 1.0.3
 
 - Added the ProductDay report snapshot v1 API and cookie-authenticated route.
