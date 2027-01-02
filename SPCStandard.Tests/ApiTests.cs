@@ -82,6 +82,49 @@ public class ApiTests : IAsyncLifetime
         Assert.Equal(HttpStatusCode.Unauthorized, (await client.GetAsync("/api/spc/tests/1/raw")).StatusCode);
         Assert.Equal(HttpStatusCode.Unauthorized, (await client.GetAsync("/api/spc/product-day?date=2025-12-01&timeZoneId=UTC")).StatusCode);
         Assert.Equal(HttpStatusCode.Unauthorized, (await client.GetAsync("/api/spc/product-day/report?date=2025-12-01&timeZoneId=UTC")).StatusCode);
+        Assert.Equal(HttpStatusCode.Unauthorized, (await client.GetAsync("/api/spc/process-capability?year=2025&month=12&timeZoneId=UTC")).StatusCode);
+    }
+
+    [Fact]
+    public async Task ProcessCapabilityUsesCookieAuthFiltersAndReturnsNullableMetrics()
+    {
+        await Login("operator");
+        client.DefaultRequestHeaders.Add("X-CSRF-TOKEN", Token(await client.GetStringAsync("/Upload")));
+        foreach (var (requestId, value) in new[] { ("cap-api-1", 1.25m), ("cap-api-2", 1.5m), ("cap-api-3", 1.75m) })
+        {
+            var upload = await client.PostAsJsonAsync("/api/spc/tests", new
+            {
+                machineName = "Machine", requestId, testedAt = "2025-12-01T00:00:00+08:00",
+                standardParts = new[] { new { partName = "Part", testNest = "LeftA", results = new[] { new { itemName = "Current", value } } } }
+            });
+            Assert.Equal(HttpStatusCode.OK, upload.StatusCode);
+        }
+
+        var response = await client.GetAsync("/api/spc/process-capability?year=2025&month=12&productName=Part&tester=Machine&timeZoneId=China%20Standard%20Time&parameter=Current&temperature=25");
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        var json = await response.Content.ReadFromJsonAsync<System.Text.Json.JsonElement>();
+        var query = json.GetProperty("query");
+        Assert.Equal("China Standard Time", query.GetProperty("timeZoneId").GetString());
+        Assert.Equal("2025-11-30T16:00:00Z", query.GetProperty("fromUtc").GetString());
+        var card = Assert.Single(json.GetProperty("cards").EnumerateArray());
+        Assert.Equal(3, card.GetProperty("n").GetInt32());
+        Assert.Equal(3, card.GetProperty("validCount").GetInt32());
+        Assert.Equal("MovingRange", card.GetProperty("sigmaMethod").GetString());
+        Assert.Equal(1m, card.GetProperty("lsl").GetDecimal());
+        Assert.Equal(2m, card.GetProperty("usl").GetDecimal());
+        Assert.True(card.GetProperty("cp").GetDecimal() > 0);
+        Assert.Equal(1m, card.GetProperty("passRatio").GetDecimal());
+    }
+
+    [Fact]
+    public async Task ProcessCapabilityPageRendersStandaloneControls()
+    {
+        await Login("operator");
+        var html = await client.GetStringAsync("/ProcessCapability");
+        Assert.Contains("id=\"capability-board\"", html);
+        Assert.Contains("process-capability.js", html);
+        Assert.Contains("name=\"temperature\"", html);
+        Assert.Contains("name=\"parameter\"", html);
     }
 
     [Fact]

@@ -1,0 +1,78 @@
+@page
+@model ProcessCapabilityModel
+@using SPCStandard.Contracts
+@{
+    ViewData["Title"] = UiText.Text("制程能力分析", "Process Capability Analysis");
+    var all = UiText.Text("全部", "All");
+}
+<link rel="stylesheet" href="~/css/process-capability.css" asp-append-version="true" />
+<div id="capability-board" data-api="@Url.Content("~/" + ProcessCapabilityContracts.Route)" data-login="@Url.Page("/Account/Login", new { returnUrl = "/ProcessCapability" })">
+    <form id="capability-query" class="cap-card" method="get" autocomplete="off">
+        <div class="cap-fields">
+            <label>@UiText.Text("Tester（机台）", "Tester (machine)")
+                <select id="cap-machine" name="tester" class="form-select">
+                    <option value="">@all</option>
+                    @foreach (var x in Model.Testers) { <option value="@x.Name" data-zone="@x.TimeZoneId">@x.Name</option> }
+                </select>
+            </label>
+            <label>@UiText.Text("年月（站点时间）", "Month (site time)")
+                <input id="cap-month" class="form-control" type="month" name="month" value="@Model.DefaultZone.Month" required />
+            </label>
+            <label>@UiText.Text("查询时区", "Query time zone")
+                <select id="cap-zone" class="form-select" name="timeZoneId" required>
+                    @foreach (var zone in Model.Zones) { <option value="@zone.Id" data-month="@zone.Month" selected="@(zone == Model.DefaultZone)">@zone.Id</option> }
+                </select>
+            </label>
+            <label>@UiText.Text("产品", "Product")
+                <select id="cap-product" class="form-select" name="productName"><option value="">@all</option>@foreach (var x in Model.ProductCandidates) { <option value="@x">@x</option> }</select>
+            </label>
+            <label>@UiText.Text("载台", "Test nest")
+                <select id="cap-nest" class="form-select" name="testNest"><option value="">@all</option>@foreach (var x in Model.NestCandidates) { <option value="@x">@x</option> }</select>
+            </label>
+            <label>@UiText.Text("温度", "Temperature")
+                <select id="cap-temperature" class="form-select" name="temperature"><option value="">@all</option>@foreach (var x in Model.TemperatureCandidates) { <option value="@x.ToString(System.Globalization.CultureInfo.InvariantCulture)">@x</option> }</select>
+            </label>
+            <label>@UiText.Text("参数", "Parameter")
+                <select id="cap-parameter" class="form-select" name="parameter"><option value="">@all</option>@foreach (var x in Model.ParameterCandidates) { <option value="@x">@x</option> }</select>
+            </label>
+            <label>@UiText.Text("单位", "Unit")
+                <select id="cap-unit" class="form-select" name="unit"><option value="">@all</option>@foreach (var x in Model.UnitCandidates) { <option value="@x">@x</option> }</select>
+            </label>
+        </div>
+        <div class="cap-actions">
+            <button id="cap-submit" class="btn btn-primary" type="submit">@UiText.Text("分析", "Analyze")</button>
+            <button id="cap-reset" class="btn btn-outline-secondary" type="reset">@UiText.Text("重置", "Reset")</button>
+            <button id="cap-print" class="btn btn-outline-primary" type="button" disabled>@UiText.Text("打印报告", "Print report")</button>
+        </div>
+        <p class="cap-method-note">@UiText.Text("Pp/Ppk 使用所有有效样本的总体样本标准差（n−1）。Cp/Cpk 在同一上传记录含有至少两个有效值、且存在至少两个真实子组时使用合并组内 sigma；否则使用相邻有效值的平均移动极差除以 d2=1.128，并在卡片上标明方法。缺限值、零 sigma 或样本不足时显示不可用。", "Pp/Ppk use the overall sample standard deviation (n−1). Cp/Cpk use pooled within-subgroup sigma when at least two real upload subgroups each contain two values; otherwise they use mean moving range divided by d2=1.128 and show the method on each card. Missing limits, zero sigma, or insufficient samples remain unavailable.")</p>
+    </form>
+    <div id="cap-message" class="cap-message" role="status" aria-live="polite">@UiText.Text("选择月份和筛选条件后点击分析。", "Choose a month and filters, then select Analyze.")</div>
+    <a id="cap-login" href="@Url.Page("/Account/Login", new { returnUrl = "/ProcessCapability" })" hidden>@UiText.Text("重新登录", "Sign in again")</a>
+    <section id="cap-summary" class="cap-card" hidden>
+        <h2>@UiText.Text("查询摘要", "Query summary")</h2>
+        <dl class="cap-summary-grid">
+            <div><dt>@UiText.Text("期间", "Period")</dt><dd data-field="period"></dd></div>
+            <div><dt>@UiText.Text("时区", "Time zone")</dt><dd data-field="zone"></dd></div>
+            <div><dt>@UiText.Text("记录数", "Rows")</dt><dd data-field="rows"></dd></div>
+            <div><dt>@UiText.Text("返回数", "Returned")</dt><dd data-field="returned"></dd></div>
+            <div><dt>@UiText.Text("卡片数", "Cards")</dt><dd data-field="cards"></dd></div>
+            <div><dt>@UiText.Text("截断", "Truncated")</dt><dd data-field="truncated"></dd></div>
+        </dl>
+        <p class="cap-summary-message" data-field="message"></p>
+    </section>
+    <div id="cap-results" class="cap-results"></div>
+    <template id="cap-card-template">
+        <article class="cap-card cap-analysis-card">
+            <header class="cap-card-header"><div><h2 data-field="title"></h2><p data-field="identity"></p></div><span class="cap-status" data-field="status"></span></header>
+            <p class="cap-card-message" data-field="message"></p>
+            <dl class="cap-metrics">
+                <div><dt>N</dt><dd data-field="n"></dd></div><div><dt>@UiText.Text("有效", "Valid")</dt><dd data-field="valid"></dd></div><div><dt>@UiText.Text("无效", "Invalid")</dt><dd data-field="invalid"></dd></div>
+                <div><dt>@UiText.Text("平均值", "Mean")</dt><dd data-field="mean"></dd></div><div><dt>@UiText.Text("Sigma", "Sigma")</dt><dd data-field="sigma"></dd></div><div><dt>@UiText.Text("方法", "Method")</dt><dd data-field="method"></dd></div>
+                <div><dt>@UiText.Text("Target", "Target")</dt><dd data-field="target"></dd></div><div><dt>LSL</dt><dd data-field="lsl"></dd></div><div><dt>USL</dt><dd data-field="usl"></dd></div>
+                <div><dt>Cp</dt><dd data-field="cp"></dd></div><div><dt>Cpk</dt><dd data-field="cpk"></dd></div><div><dt>Pp</dt><dd data-field="pp"></dd></div><div><dt>Ppk</dt><dd data-field="ppk"></dd></div><div><dt>@UiText.Text("通过率", "Pass ratio")</dt><dd data-field="passRatio"></dd></div>
+            </dl>
+            <div class="cap-viz-grid"><section><h3>@UiText.Text("趋势", "Trend")</h3><div class="cap-trend" data-field="trend"></div></section><section><h3>@UiText.Text("分布", "Distribution")</h3><div class="cap-distribution" data-field="distribution"></div></section></div>
+        </article>
+    </template>
+</div>
+@section Scripts { <script src="~/js/process-capability.js" asp-append-version="true" defer></script> }
